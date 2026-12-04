@@ -75,6 +75,10 @@ impl RedisClient {
     pub async fn get_conn(&self) -> Result<Connection, PoolError> {
         self.redis_conn_pool.get().await
     }
+    /// 建立专用异步 Pub/Sub 连接；内部复用受保护的 connection_url，不对外暴露凭据。
+    pub async fn get_async_pubsub(&self) -> RedisResult<redis::aio::PubSub> {
+        redis::Client::open(self.connection_url.as_ref())?.get_async_pubsub().await
+    }
 }
 
 impl From<&str> for RedisClient {
@@ -181,6 +185,28 @@ mod tests {
         };
 
         assert!(matches!(error, PoolError::Timeout(TimeoutType::Wait)), "error must identify pool wait timeout: {error}");
+    }
+
+    #[tokio::test]
+    async fn get_async_pubsub_receives_published_message_without_consuming_pool_conn() {
+        let docker = Cli::default();
+        let container = docker.run(RunnableImage::from(Redis));
+        let port = container.get_host_port_ipv4(6379);
+        let client = RedisClient::new_with_pool_config(
+            format!("redis://127.0.0.1:{port}/0"),
+            RedisPoolConfig {
+                max_size: 1,
+                wait_timeout: Duration::from_secs(1),
+                create_timeout: Duration::from_secs(1),
+                recycle_timeout: Duration::from_secs(1),
+            },
+        )
+        .expect("Redis client");
+        let mut pubsub = client.get_async_pubsub().await.expect("pubsub connection");
+        pubsub.subscribe("test:wake").await.expect("subscribe");
+        let mut conn = client.get_conn().await.expect("pool conn remains available");
+        let receivers: i64 = redis::cmd("PUBLISH").arg("test:wake").arg("group-a").query_async(&mut conn).await.expect("publish");
+        assert_eq!(receivers, 1, "active pubsub subscriber must receive published wake message");
     }
 }
 
