@@ -47,6 +47,12 @@ where
 {
     let (init_config, listener) = config.create_listener().await?;
     crate::observability::init(&init_config.observability);
+    #[cfg(feature = "plugin-dylib")]
+    {
+        let repo = PluginRepository::global();
+        repo.register_dylib_dirs_from_env();
+        repo.reload_dylib_dirs();
+    }
     #[cfg(feature = "ext-axum")]
     let listener = {
         use crate::ext_features::axum::{shell_routers, App};

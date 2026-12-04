@@ -1,0 +1,108 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "静态资源插件配置",
+  "description": "StaticResourceConfig",
+  "examples": [
+    {
+      "body": {
+        "kind": "Json",
+        "value": {
+          "message": "service unavailable"
+        }
+      },
+      "code": 503,
+      "content_type": "application/json"
+    }
+  ],
+  "type": "object",
+  "required": [
+    "body",
+    "code",
+    "content_type"
+  ],
+  "properties": {
+    "body": {
+      "title": "响应体",
+      "description": "response body",
+      "allOf": [
+        {
+          "$ref": "#/definitions/BodyEnum"
+        }
+      ]
+    },
+    "code": {
+      "title": "状态码",
+      "description": "response status code",
+      "type": "integer",
+      "format": "uint16",
+      "minimum": 0.0
+    },
+    "content_type": {
+      "title": "内容类型",
+      "description": "response content type",
+      "type": "string"
+    }
+  },
+  "definitions": {
+    "BodyEnum": {
+      "title": "响应体类型",
+      "oneOf": [
+        {
+          "description": "json value",
+          "type": "object",
+          "required": [
+            "kind",
+            "value"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "Json"
+              ]
+            },
+            "value": true
+          }
+        },
+        {
+          "description": "plain text",
+          "type": "object",
+          "required": [
+            "kind",
+            "value"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "Text"
+              ]
+            },
+            "value": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "description": "read a static file from file system",
+          "type": "object",
+          "required": [
+            "kind",
+            "value"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "File"
+              ]
+            },
+            "value": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

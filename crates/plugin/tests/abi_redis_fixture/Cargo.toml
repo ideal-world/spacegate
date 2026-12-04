@@ -1,0 +1,18 @@
+[workspace]
+
+[package]
+name = "abi-redis-fixture"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "abi_redis_fixture"
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+# Deliberately enable `preserve_order` (IndexMap) while the host defaults to BTreeMap,
+# proving cross-feature serde_json layout independence over C ABI v1.
+serde_json = { version = "1", features = ["preserve_order"] }
+spacegate-plugin-abi = { path = "../../../plugin-abi" }

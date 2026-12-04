@@ -1,0 +1,25 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Redis动态路由插件配置",
+  "examples": [
+    {
+      "header": "authorization",
+      "id": "demo-route"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "header": {
+      "title": "身份标识头部",
+      "default": "authorization",
+      "type": "string"
+    },
+    "id": {
+      "title": "实例ID",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

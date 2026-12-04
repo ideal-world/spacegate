@@ -24,7 +24,7 @@ redis = [
   "spacegate-ext-redis",
 ]
 axum = ["spacegate-ext-axum", "spacegate-model/ext-axum"]
-dylib = ["libloading"]
+dylib = ["libloading", "spacegate-plugin-abi"]
 limit = ["cache"]
 header-modifier = []
 inject = []
@@ -56,6 +56,7 @@ schema = ["schemars", "schemars/chrono"]
 
 [dependencies]
 libloading = { version = "0.8", optional = true }
+spacegate-plugin-abi = { path = "../plugin-abi", version = "0.2.0-alpha.4", optional = true }
 spacegate-model = { workspace = true }
 spacegate-kernel = { workspace = true }
 tracing = { workspace = true }
@@ -113,3 +114,8 @@ required-features = ["schema", "cache"]
 name = "test_hot_update"
 path = "tests/test_hot_update.rs"
 required-features = ["maintenance"]
+
+[[test]]
+name = "test_dynamic_abi"
+path = "tests/test_dynamic_abi.rs"
+required-features = ["dylib", "schema"]

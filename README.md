@@ -163,25 +163,26 @@ In your application program.
 spacegate_plugin::PluginRepository::global().register::<ServerHeaderPlugin>()
 ```
 
-### Use the plugin as a dynamic linked lib
-Use the macro `dynamic_lib`
-```rust
-use spacegate_plugin::dynamic_lib;
-dynamic_lib! { ServerHeaderPlugin }
-```
-and set the crate-type to `dylib`
+### Use the plugin as a dynamic linked lib (C ABI v1)
+Native dynamic plugins (`.so` / `.dylib` / `.dll`) must implement `spacegate_plugin_abi::DynamicPlugin`, export the versioned C ABI v1 symbol with `export_dynamic_plugins!`, and build as `cdylib` with `panic = "unwind"`:
 
 ```toml
 [lib]
-crate-type = ["dylib"]
+crate-type = ["cdylib"]
+
+[dependencies]
+spacegate-plugin-abi = { path = "../../crates/plugin-abi" }
 ```
 
-After you got the lib file, load it in application program.
-
-For example:
 ```rust
-spacegate_plugin::PluginRepository::global().register_dylib("/lib/spacegate/plugins/mylib.so")
+use spacegate_plugin_abi::export_dynamic_plugins;
+export_dynamic_plugins! { SayHelloPlugin }
 ```
+
+For full development rules, build commands, and gateway loading instructions (startup & two-step `POST /control/reload_dylibs`), see [Native C ABI Plugin Guide](./examples/sayhello/README.md).
+
+### Use Proxy-Wasm plugins
+For sandboxed, cross-platform, hot-reloadable plugins (recommended for third-party extensions), see [Proxy-Wasm Plugin Guide](./examples/wasm-hello/README.md) and [Wasm Plugins Workspace](./plugins/wasm/README.md).
 
 # Why create this project
 
@@ -193,7 +194,8 @@ This project is based on the ``Rust`` language and uses ``hyper`` as the base ne
 
 - [MITM Proxy](./examples/mitm-proxy/): Modify the proxied request.
 - [Socks5 Proxy](./examples/socks5-proxy/): Handle other tcp protocol like socks5.
-- [SayHello Plugin](./examples/sayhello/): A plugin add a hello header to request, in dynamic lib style.
+- [SayHello Native Plugin (C ABI v1)](./examples/sayhello/README.md): Minimal native dynamic library plugin (`.so`/`.dylib`/`.dll`) guide and example.
+- [Wasm Hello Plugin (Proxy-Wasm)](./examples/wasm-hello/README.md): Minimal Proxy-Wasm plugin (`.wasm`) guide and example (see also [Wasm Plugins Workspace](./plugins/wasm/README.md)).
 - [Simple Gateway](./examples/local-simple/): A simple gateway based on spacegate-shell.
 
 # 📦 Components

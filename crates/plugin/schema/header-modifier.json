@@ -1,0 +1,59 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "头部修改插件配置",
+  "examples": [
+    {
+      "kind": "Request",
+      "remove": [
+        "x-debug"
+      ],
+      "sets": {
+        "x-example-source": "spacegate"
+      }
+    }
+  ],
+  "type": "object",
+  "required": [
+    "kind"
+  ],
+  "properties": {
+    "kind": {
+      "title": "类型",
+      "allOf": [
+        {
+          "$ref": "#/definitions/SgFilterHeaderModifierKind"
+        }
+      ]
+    },
+    "remove": {
+      "title": "移除头部",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
+    },
+    "sets": {
+      "title": "设置头部",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": {
+        "type": "string"
+      }
+    }
+  },
+  "definitions": {
+    "SgFilterHeaderModifierKind": {
+      "title": "头部修改类型",
+      "type": "string",
+      "enum": [
+        "Request",
+        "Response"
+      ]
+    }
+  }
+}

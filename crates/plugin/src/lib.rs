@@ -241,6 +241,8 @@ pub type MakePfMethod = dyn Fn(PluginConfig) -> Result<InnerBoxPf, BoxError> + S
 pub struct PluginRepository {
     plugins: Arc<RwLock<HashMap<String, PluginDefinitionObject>>>,
     instances: Arc<RwLock<HashMap<PluginInstanceId, PluginInstance>>>,
+    #[cfg(feature = "dylib")]
+    dylib_state: Arc<std::sync::Mutex<dynamic::DylibRegistryState>>,
 }
 
 impl PluginRepository {

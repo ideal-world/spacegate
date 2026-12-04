@@ -1,6 +1,6 @@
 # SpaceGate 与新 Admin 镜像交付及 K8s 发布操作手册
 
-维护日期：2026-11-20。适用当前独立 HAI 网关、新 Web + Node API + Rust 管理服务，以及原生 `hai-quota` 队列。
+维护日期：2026-12-01。适用当前独立 HAI 网关、新 Web + Node API + Rust 管理服务，以及原生 `hai-quota` 队列。
 
 本文替代旧 `service-image-build-runbook.md` 中的新版本发布主流程。旧文档保留作旧 Vue / Wasm 服务交付参考。本文是已有 K8s 环境的升级手册，不是空集群的一键安装脚本。
 
@@ -67,7 +67,7 @@ export ADMIN_ROOT="$WORKSPACE_ROOT/spacegate-admin"
 export HAI_HUB_ROOT="/Users/yiye/projectSpace/huayun_project/hai-workspace/hai-hub"
 
 # 每次正式交付使用新版本，不复用已经交付的 tag。
-export VERSION="v2026.11.20-queue-001"
+export VERSION="v$(date +%Y.%m.%d)-001"
 export PLATFORM="linux/amd64"
 export SPACEGATE_IMAGE="spacegate:$VERSION"
 export ADMIN_IMAGE="spacegate-admin:$VERSION"
@@ -92,22 +92,53 @@ test -f "$SPACEGATE_ROOT/resource/docker/spacegate-runtime/hai.Dockerfile"
 export SOURCE_GATEWAY_CONTAINER="hai-hub-test-spacegate"
 export SOURCE_ADMIN_CONTAINER="hai-hub-test-spacegate-admin"
 
-export SOURCE_GATEWAY_ID="$(docker inspect --format '{{.Image}}' "$SOURCE_GATEWAY_CONTAINER")"
-export SOURCE_ADMIN_ID="$(docker inspect --format '{{.Image}}' "$SOURCE_ADMIN_CONTAINER")"
+# 兼容传统镜像存储和 containerd 镜像存储；只返回可 inspect/tag/save 的镜像 ID。
+resolve_source_image_id() {
+  local container="$1" container_id image_ref image_id container_manifest image_manifest
+  container_id="$(docker container inspect --format '{{.Image}}' "$container")" || return 1
+  if image_id="$(docker image inspect "$container_id" --format '{{.Id}}' 2>/dev/null)"; then
+    printf '%s\n' "$image_id"
+    return 0
+  fi
 
+  # containerd 下容器的 .Image 可能无法直接解析。先锁定原标签当前指向的 ID，
+  # 再确认该 ID 的目标平台 manifest 与容器完全一致，禁止盲目改用可变标签。
+  image_ref="$(docker container inspect --format '{{.Config.Image}}' "$container")" || return 1
+  image_id="$(docker image inspect "$image_ref" --format '{{.Id}}')" || return 1
+  container_manifest="$(docker container inspect \
+    --format '{{if .ImageManifestDescriptor}}{{.ImageManifestDescriptor.Digest}}{{end}}' \
+    "$container")" || return 1
+  image_manifest="$(docker image inspect --platform "$PLATFORM" \
+    "$image_id" --format '{{.Id}}')" || return 1
+  if [ -z "$container_manifest" ] || [ "$container_manifest" != "$image_manifest" ]; then
+    printf '无法锁定 %s 的原镜像：%s 与容器的 manifest 不一致或无法核验；停止导出。\n' \
+      "$container" "$image_ref" >&2
+    return 1
+  fi
+  printf '%s\n' "$image_id"
+}
+
+# 不使用 export VAR="$(...)"：export 会掩盖命令替换的失败状态。
+# 两个镜像均解析成功后才记录来源；&& 链在任一步失败时停止本代码块。
+unset SOURCE_GATEWAY_ID SOURCE_ADMIN_ID
+SOURCE_GATEWAY_ID="$(resolve_source_image_id "$SOURCE_GATEWAY_CONTAINER")" &&
+SOURCE_ADMIN_ID="$(resolve_source_image_id "$SOURCE_ADMIN_CONTAINER")" &&
+export SOURCE_GATEWAY_ID SOURCE_ADMIN_ID &&
 docker image inspect "$SOURCE_GATEWAY_ID" "$SOURCE_ADMIN_ID" \
-  --format '{{.Id}} {{.Os}}/{{.Architecture}} {{.Created}}'
-
+  --format '{{.Id}} {{.Os}}/{{.Architecture}} {{.Created}}' &&
 docker image inspect "$SOURCE_GATEWAY_ID" "$SOURCE_ADMIN_ID" \
   --format '{{.Id}} {{.Os}}/{{.Architecture}} {{.Created}}' \
-  > "$ARTIFACT_DIR/image-provenance.txt"
-
+  > "$ARTIFACT_DIR/image-provenance.txt" &&
 docker inspect "$SOURCE_GATEWAY_CONTAINER" "$SOURCE_ADMIN_CONTAINER" \
   --format '{{.Name}}{{range .Mounts}} mount={{.Destination}}{{end}}' \
   > "$ARTIFACT_DIR/runtime-mount-paths.txt"
 ```
 
 核对架构与第 2 节一致，确认这些容器就是本次验收对象。使用容器的不可变 image ID 打标签，避免 `hub-test` 标签后来变化而导出错版。
+
+**遇到 `No such image: sha256:...`：** 容器存在不代表其 `.Image` 值一定能被 `docker image inspect` 直接解析。containerd 镜像存储下，容器记录的 ID、平台 manifest digest 和镜像 index digest 可能不同。上面的函数在直接解析失败时，严格比较容器与本地原标签对应的目标平台 manifest，再返回已锁定的可导出镜像 ID。若原标签已变化或本地镜像确实缺失，函数会失败；不要跳过比对，也不要继续第 3.2 节。先找回原镜像，或按第 4 节重新构建并重新验收。
+
+若此前失败命令已生成只有部分内容的 `image-provenance.txt`，该文件不能作为完整交付记录；重新成功执行本节后再继续，记录会被重新写入。网关和 Admin 的镜像创建日期不必相同，命中构建缓存时 Admin 可以沿用此前的镜像。
 
 不要把完整 `docker inspect` 或私有环境文件放入交付目录：它们可能含密码。若容器启动后手工改过二进制/静态资源，改动不属于镜像，先确认修改已进入正式构建产物再导出。
 

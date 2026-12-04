@@ -13,7 +13,83 @@ pub fn shell_routers(router: Router) -> Router {
 }
 
 pub fn control_routes() -> Router {
-    Router::new().route("/push_event", post(event)).route("/observability", axum::routing::get(observability))
+    let router = Router::new().route("/push_event", post(event)).route("/observability", axum::routing::get(observability));
+    #[cfg(feature = "plugin-dylib")]
+    let router = router.route("/reload_dylibs", post(reload_dylibs));
+    router
+}
+
+#[cfg(feature = "plugin-dylib")]
+/// 显式触发原生动态插件目录重载的两阶段接口（带二次确认与风险提示）：
+/// - 第一阶段（不传 body 或 `confirm=false`）：仅做静态预检（不调用 `dlopen`），返回候选清单、风险提示和一次性 `confirm_token`；
+/// - 第二阶段（传 `confirm=true` 与匹配的 `confirm_token`）：校验文件未在确认窗口被篡改后执行增量加载。
+async fn reload_dylibs(body: axum::body::Bytes) -> (http::StatusCode, Json<spacegate_plugin::dynamic::DylibReloadResponse>) {
+    use spacegate_plugin::dynamic::{DylibConfirmError, DylibReloadRequest, DylibReloadResponse};
+
+    let req: DylibReloadRequest = if body.iter().all(u8::is_ascii_whitespace) {
+        DylibReloadRequest::default()
+    } else {
+        match spacegate_plugin::serde_json::from_slice(&body) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                return (
+                    http::StatusCode::BAD_REQUEST,
+                    Json(DylibReloadResponse {
+                        executed: false,
+                        requires_confirmation: true,
+                        preview: None,
+                        report: None,
+                        error: Some(format!("invalid JSON body: {err}")),
+                    }),
+                );
+            }
+        }
+    };
+
+    let repo = spacegate_plugin::PluginRepository::global();
+    if !req.confirm {
+        let preview = repo.preview_dylib_reload();
+        return (
+            http::StatusCode::OK,
+            Json(DylibReloadResponse {
+                executed: false,
+                requires_confirmation: true,
+                preview: Some(preview),
+                report: None,
+                error: None,
+            }),
+        );
+    }
+
+    let token = req.confirm_token.as_deref().unwrap_or("");
+    match repo.confirm_reload_dylib_dirs(token) {
+        Ok(report) => (
+            http::StatusCode::OK,
+            Json(DylibReloadResponse {
+                executed: true,
+                requires_confirmation: false,
+                preview: None,
+                report: Some(report),
+                error: None,
+            }),
+        ),
+        Err(err) => {
+            let status = match err {
+                DylibConfirmError::MissingOrInvalidToken => http::StatusCode::BAD_REQUEST,
+                DylibConfirmError::TokenExpired | DylibConfirmError::CandidatesChanged => http::StatusCode::CONFLICT,
+            };
+            (
+                status,
+                Json(DylibReloadResponse {
+                    executed: false,
+                    requires_confirmation: true,
+                    preview: None,
+                    report: None,
+                    error: Some(err.to_string()),
+                }),
+            )
+        }
+    }
 }
 
 /// 仅返回本进程的脱敏生效值，管理端通过已有实例发现地址读取。
