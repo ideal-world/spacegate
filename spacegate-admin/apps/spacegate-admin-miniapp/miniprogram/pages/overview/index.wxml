@@ -1,0 +1,98 @@
+<view class="page">
+  <view class="header">
+    <view>
+      <view class="title">{{labels.mini_nav_overview}}</view>
+      <view class="subtitle">{{labels.mini_app_name}}</view>
+    </view>
+    <view class="btn btn-ghost" bindtap="onRefresh">{{labels.home_refresh}}</view>
+  </view>
+
+  <view wx:if="{{error}}" class="card error">{{error}}</view>
+
+  <view class="card">
+    <view class="row">
+      <view>
+        <view class="label">{{labels.mini_current_gateway}}</view>
+        <view wx:if="{{gatewayName}}" class="item-title">{{gatewayName}}</view>
+        <view wx:else class="muted">{{labels.mini_no_gateway}}</view>
+      </view>
+      <view class="btn btn-primary" bindtap="onManageGateways">{{labels.mini_overview_manage}}</view>
+    </view>
+    <view wx:if="{{gatewayNames.length}}" class="field gateway-picker">
+      <picker range="{{gatewayNames}}" value="{{gatewayIndex}}" bindchange="onGatewayChange">
+        <view class="picker">{{gatewayName || labels.mini_no_gateway}}</view>
+      </picker>
+    </view>
+    <view wx:if="{{gatewayName}}" class="chip {{gatewayExists ? 'chip-ok' : 'chip-bad'}}">
+      {{gatewayExists ? labels.mini_status_online : labels.mini_status_offline}}
+    </view>
+    <view wx:if="{{gatewayExists}}" class="gateway-summary">
+      <view class="gateway-summary-line"><text class="muted">{{labels.gateway_listeners}}</text><text class="gateway-summary-value">{{gatewayListenerSummary}}</text></view>
+      <view class="gateway-summary-line"><text class="muted">{{labels.gateway_plugins}}</text><text class="gateway-summary-value">{{gatewayPluginCount}}</text></view>
+      <view class="gateway-summary-line"><text class="muted">{{labels.gateway_redis_url}}</text><text class="gateway-summary-value">{{gatewayRedisUrl}}</text></view>
+    </view>
+  </view>
+
+  <view class="grid">
+    <view wx:for="{{metrics}}" wx:key="key" class="card stat" data-page="{{item.page}}" bindtap="onOpenModule">
+      <view class="stat-value">{{item.value}}</view>
+      <view class="muted">{{labels[item.labelKey]}}</view>
+    </view>
+  </view>
+
+  <view class="card">
+    <view class="row">
+      <view class="item-title">{{labels.mini_section_health}}</view>
+      <view class="chip {{onlineCount === instanceTotal && instanceTotal > 0 ? 'chip-ok' : 'chip-bad'}}">
+        {{onlineCount}}/{{instanceTotal}}
+      </view>
+    </view>
+    <view wx:for="{{healthRows}}" wx:key="name" class="row health-row">
+      <view class="item-title">{{item.name}}</view>
+      <view class="chip {{item.online ? 'chip-ok' : 'chip-bad'}}">
+        {{item.online ? labels.mini_status_online : labels.mini_status_offline}}
+      </view>
+    </view>
+    <view wx:if="{{!healthRows.length}}" class="muted empty">{{labels.mini_empty}}</view>
+    <view class="btn btn-plain health-manage" data-page="instances" bindtap="onOpenModule">{{labels.mini_overview_manage}}</view>
+  </view>
+
+  <view class="card">
+    <view class="row">
+      <view class="item-title">{{labels.mini_section_routes}}</view>
+      <view class="btn btn-plain" data-page="routes" bindtap="onOpenModule">{{labels.mini_overview_manage}}</view>
+    </view>
+    <view wx:for="{{routePreview}}" wx:key="name" class="route-preview">
+      <view class="row">
+        <view class="item-title">{{item.name}}</view>
+        <view class="chip">{{item.kind === 'mcp' ? labels.route_type_mcp : labels.route_type_http}}</view>
+      </view>
+      <view class="route-detail"><text class="muted">{{labels.route_match}}</text> {{item.match}}</view>
+      <view class="route-detail"><text class="muted">{{labels.route_backends}}</text> {{item.backend}}</view>
+      <view class="route-detail"><text class="muted">{{labels.route_priority}}</text> {{item.priority}}</view>
+    </view>
+    <view wx:if="{{!routePreview.length}}" class="muted empty">{{labels.mini_empty}}</view>
+  </view>
+
+  <view class="card ai-guidance">
+    <view class="item-title">{{labels.overview_ai_title}}</view>
+    <view class="muted ai-guidance-text">{{labels.overview_ai_description}}</view>
+    <view class="btn btn-plain" data-page="plugins" bindtap="onOpenModule">{{labels.overview_ai_plugins}}</view>
+  </view>
+
+  <view class="nav-grid">
+    <view
+      wx:for="{{navItems}}"
+      wx:key="page"
+      class="nav-item"
+      data-page="{{item.page}}"
+      bindtap="onOpenModule"
+    >
+      <view class="nav-item-title">{{item.title}}</view>
+    </view>
+  </view>
+
+  <view wx:if="{{loading}}" class="muted loading">{{labels.mini_loading}}</view>
+  <view wx:if="{{!gatewayNames.length && !loading}}" class="muted empty">{{labels.mini_empty}}</view>
+  <view class="footer-space" ></view>
+</view>

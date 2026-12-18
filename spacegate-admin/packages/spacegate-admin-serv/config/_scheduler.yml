@@ -1,0 +1,20 @@
+# =============================================================================
+# 任务调度配置 (@h-ai/scheduler)
+# =============================================================================
+
+# 与 IAM/审计共用已初始化的 RelDB，任务、执行 journal 和租约必须持久化。
+enableDb: ${HAI_SCHEDULER_ENABLEDB:true}
+
+# 检查间隔（毫秒，最小 100）
+tickInterval: ${HAI_SCHEDULER_TICKINTERVAL:1000}
+
+# 执行租约（1000～86400000 毫秒，运行中自动续期）
+leaseMs: ${HAI_SCHEDULER_LEASEMS:300000}
+
+# 尝试日志保留策略；不删除执行 journal、去重历史或业务审计日志。
+maxLogs: ${HAI_SCHEDULER_MAXLOGS:10000}
+retentionDays: ${HAI_SCHEDULER_RETENTIONDAYS:30}
+
+# 节点 ID 默认自动生成；多节点部署时每个实例应使用独立 ID。
+# nodeId: worker-1
+# unknown 须人工核对副作用并先停止旧执行，不得直接重排。

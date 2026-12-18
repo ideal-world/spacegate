@@ -1,0 +1,4 @@
+/target
+spool/
+.git
+.DS_Store

@@ -11,6 +11,15 @@ Do NOT use in production environment!**
 [![License](https://img.shields.io/github/license/ideal-world/spacegate)](https://github.com/ideal-world/spacegate/blob/master/LICENSE)
 
 > SpaceGate("Spacegates are Stargates suspended in space, or in planetary orbit") From "Stargate".
+
+## Repository layout
+
+- **SpaceGate gateway** (repository root): Rust workspace; see [Usage](#usage).
+- [**SpaceGate Admin**](spacegate-admin/README.md): management UI and API, with its own pnpm and Rust workspaces.
+- [**Model gateway**](hai-model-gateway/README.md): independent Rust workspace for the model data plane.
+
+Build and run each project separately. Example configurations do not supply deployment credentials. The optional HAI Hub plugin build requires a separate HAI Hub source checkout (see [release runbook](docs/k8s/native-queue-release-runbook.md)).
+
 # 💖 Core functions
 * Tiny: based on rust, the executable file only takes 6MB.
 * Cloud Native: Implemented the [Kubernetes Gateway API](https://gateway-api.sigs.k8s.io/api-types/gatewayclass/) specification.
@@ -42,7 +51,6 @@ This official manage tool will provide you a web interface to edit gateway's con
 ```shell
 sh resource/install/install-admin.sh
 ```
-![manage tool](docs/assets/manage-tool.png)
 #### Configure your gateway
 Visit localhost:9991 if you installed spacegate-admin manage tool.
 ```shell

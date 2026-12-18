@@ -361,7 +361,7 @@ jobs:
           password: ${{ secrets.DOCKER_PASSWORD }}
 
   push-docker:
-    if: startsWith(github.ref, 'refs/tags/') != true
+    if: ${{ !startsWith(github.ref, 'refs/tags/') && !startsWith(github.ref, 'refs/heads/delivery/') && !startsWith(github.head_ref, 'delivery/') }}
     needs: [check]
     runs-on: ubuntu-latest
     name: Push docker image to registry
@@ -405,7 +405,7 @@ jobs:
           password: ${{ secrets.DOCKER_PASSWORD }}
 
   release-all:
-    # if: startsWith(github.ref, 'refs/tags/')
+    if: ${{ !startsWith(github.ref, 'refs/heads/delivery/') && !startsWith(github.head_ref, 'delivery/') }}
     needs: [check]
     runs-on: ubuntu-latest
     steps:

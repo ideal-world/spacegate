@@ -34,7 +34,7 @@ kubectl get nodes
 默认构建镜像 `spacegate:test`，部署到 `spacegate` namespace：
 
 ```bash
-cd /Users/yiye/projectSpace/[REDACTED]_project/spacegate
+cd /path/to/spacegate
 ./deploy/k8s/test-spacegate/deploy.sh
 ```
 
@@ -209,7 +209,7 @@ OTLP exporter 是进程级能力，当前 K8S 部署脚本通过 DaemonSet 环�
 - ClickHouse Native：`9000`
 - ClickHouse database：`otel`
 
-Collector 配置来自 [otel-stack.yaml](/Users/yiye/projectSpace/[REDACTED]_project/spacegate/deploy/k8s/test-spacegate/otel-stack.yaml)，ClickHouse exporter 使用：
+Collector 配置来自 [otel-stack.yaml](../deploy/k8s/test-spacegate/otel-stack.yaml)，ClickHouse exporter 使用：
 
 ```yaml
 endpoint: tcp://spacegate-clickhouse:9000?dial_timeout=10s

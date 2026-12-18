@@ -665,8 +665,8 @@ export WASM_OCI_REF="${REGISTRY}/ai-gateway-queue:${VERSION}"
 export ADMIN_NGINX_IMAGE="nginx:1.27-bookworm"
 
 # 示例值仅用于本地验证，生产必须替换。
-export ADMIN_JWT_KEY="c3BhY2VnYXRlLWFkbWluLWp3dC1zZWNyZXQ="
-export ADMIN_LOGIN_SK="admin-123456-change-me"
+export ADMIN_JWT_KEY="$(openssl rand -hex 32)"
+export ADMIN_LOGIN_SK="$(openssl rand -hex 32)"
 
 mkdir -p "$ARTIFACT_DIR" "$ARTIFACT_DIR/wasm" "$SPACEGATE_ADMIN_CONFIG_DIR"
 

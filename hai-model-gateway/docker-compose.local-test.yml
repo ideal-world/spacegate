@@ -1,0 +1,52 @@
+# Standalone local integration compose for `hai-model-gateway`.
+# Joins existing `hai-hub-test_default` network without modifying `hai-hub` compose files.
+
+name: hai-model-gateway-test
+
+services:
+  hai-model-gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        HTTP_PROXY: ${HUB_TEST_BUILD_HTTP_PROXY:-}
+        HTTPS_PROXY: ${HUB_TEST_BUILD_HTTPS_PROXY:-}
+        NO_PROXY: ${HUB_TEST_BUILD_NO_PROXY:-}
+    image: hai-model-gateway:hub-test
+    container_name: hai-hub-test-model-gateway
+    init: true
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:18088:18080"
+    environment:
+      RUST_LOG: "info"
+      HAI_MGW_LISTEN_ADDR: "0.0.0.0:18080"
+      HAI_MGW_INSTANCE_ID: "hai-model-gateway-0"
+      HAI_MGW_ENABLE_RESPONSES: "true"
+      HAI_MGW_TRUST_ENABLED: "true"
+      HAI_MGW_TRUST_TIMESTAMP_MODE: "warn"
+      HAI_MGW_TRUST_MAX_SKEW_MS: "30000"
+      HAI_MGW_TRUST_KEYS_JSON: '{"k1":"hai-local-test-hmac-k1","k2":"hai-local-test-hmac-k2"}'
+      HAI_MGW_REDIS_URL: "redis://host.docker.internal:6379/0"
+      HAI_MGW_QUEUE_NAMESPACE: "${HAI_MGW_QUEUE_NAMESPACE:-remote-model-s3-test}"
+      HAI_MGW_HUB_BASE_URL: "http://hai-hub-test-backend:9876/hub-resource"
+      HAI_MGW_OBSERVE_INGEST_URL: "http://hai-hub-test-backend:9876/hub-observe/internal/observability/llm-audits"
+      HAI_MGW_SPOOL_DIR: "/var/lib/hai-model-gateway/spool"
+      HAI_MGW_SPOOL_DRAIN_SECS: "2"
+      HAI_MGW_S3_ENDPOINT: "${HAI_MGW_S3_ENDPOINT:-http://host.docker.internal:19000}"
+      HAI_MGW_S3_BUCKET: "${HAI_MGW_S3_BUCKET:-hai-quota-test}"
+      HAI_MGW_S3_ACCESS_KEY_ID: "${HAI_MGW_S3_ACCESS_KEY_ID:-}"
+      HAI_MGW_S3_SECRET_ACCESS_KEY: "${HAI_MGW_S3_SECRET_ACCESS_KEY:-}"
+    volumes:
+      - hai_mgw_test_spool:/var/lib/hai-model-gateway/spool
+    networks:
+      hai-hub-test_default:
+        ipv4_address: 172.19.0.20
+
+volumes:
+  hai_mgw_test_spool:
+
+networks:
+  hai-hub-test_default:
+    external: true

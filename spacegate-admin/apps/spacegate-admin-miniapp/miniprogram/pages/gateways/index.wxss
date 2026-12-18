@@ -1,0 +1,29 @@
+.gateway-picker {
+  margin-top: 16rpx;
+}
+
+.list-toolbar {
+  margin-top: 12rpx;
+  margin-bottom: 0;
+}
+
+.list-toolbar .btn {
+  margin-left: 0;
+}
+
+.modal-mask {
+  position: fixed;
+  z-index: 100;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 28rpx;
+  background: rgba(18, 28, 42, 0.48);
+}
+
+.wasm-binding-card {
+  width: 100%;
+  max-height: 86vh;
+  overflow: auto;
+}

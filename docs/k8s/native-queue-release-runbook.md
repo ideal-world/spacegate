@@ -4,7 +4,7 @@
 
 本文替代旧 `service-image-build-runbook.md` 中的新版本发布主流程。旧文档保留作旧 Vue / Wasm 服务交付参考。本文是已有 K8s 环境的升级手册，不是空集群的一键安装脚本。
 
-**给运维的部署文件包：** [native-queue-release/README.md](../../resource/kube-manifests/native-queue-release/README.md)。配置已简化为每个服务一份 `.env`：`spacegate-admin.env` 与 `spacegate.env`，普通项和凭据写在一起，整份导入并由对应工作负载加载。模板见 [配置说明](../../../spacegate-admin/deploy/k8s/README.md)，镜像导出和交付步骤见 [工作区交付手册](../../../镜像导出与配置交付.md)。旧版集中 YAML 和拆分配置不再作为发布入口。
+**给运维的部署文件包：** [native-queue-release/README.md](../../resource/kube-manifests/native-queue-release/README.md)。配置已简化为每个服务一份 `.env`：`spacegate-admin.env` 与 `spacegate.env`，普通项和凭据写在一起，整份导入并由对应工作负载加载。模板见 [配置说明](../../spacegate-admin/deploy/k8s/README.md)。旧版集中 YAML 和拆分配置不再作为发布入口。
 
 ## 1. 先选择本次操作范围
 
@@ -56,15 +56,15 @@
 
 ## 2. 构建机设置变量
 
-执行位置：macOS 本机 `spacegate-workspace`。本节变量在同一 shell 中供第 3、4 节使用。
+执行位置：`spacegate` 仓库根目录。本节变量在同一 shell 中供第 3、4 节使用。
 
 ```bash
-cd /Users/yiye/projectSpace/huayun_project/spacegate-workspace
+cd /path/to/spacegate
 
 export WORKSPACE_ROOT="$PWD"
-export SPACEGATE_ROOT="$WORKSPACE_ROOT/spacegate"
+export SPACEGATE_ROOT="$WORKSPACE_ROOT"
 export ADMIN_ROOT="$WORKSPACE_ROOT/spacegate-admin"
-export HAI_HUB_ROOT="/Users/yiye/projectSpace/huayun_project/hai-workspace/hai-hub"
+export HAI_HUB_ROOT="/path/to/hai-hub"
 
 # 每次正式交付使用新版本，不复用已经交付的 tag。
 export VERSION="v$(date +%Y.%m.%d)-001"
@@ -420,7 +420,7 @@ docker push "$REGISTRY/spacegate-admin:$VERSION"
 
 ### 6.6 每个服务一份配置
 
-从 [两份模板](../../../spacegate-admin/deploy/k8s/README.md) 复制并交付：
+从 [两份模板](../../spacegate-admin/deploy/k8s/README.md) 复制并交付：
 
 | 文件 | 内容 |
 | --- | --- |
@@ -830,9 +830,9 @@ kubectl -n "$GATEWAY_NS" rollout status daemonset/"$GATEWAY_DAEMONSET" --timeout
 ## 13. 源码与资料入口
 
 - [旧服务镜像 Runbook](service-image-build-runbook.md)：旧 Vue / Wasm 流程历史参考。
-- [新 Admin README](../../../spacegate-admin/README.md)：当前模块配置、构建和运行要求。
-- [新 Admin 合并 Dockerfile](../../../spacegate-admin/images/combined.Dockerfile)。
-- [新 Admin 启动脚本](../../../spacegate-admin/images/combined/start.sh)。
+- [新 Admin README](../../spacegate-admin/README.md)：当前模块配置、构建和运行要求。
+- [新 Admin 合并 Dockerfile](../../spacegate-admin/images/combined.Dockerfile)。
+- [新 Admin 启动脚本](../../spacegate-admin/images/combined/start.sh)。
 - [纯 HAI 网关 Dockerfile](../../resource/docker/spacegate-runtime/hai.Dockerfile)。
 - [完整 K8s 网关 Dockerfile](../../resource/docker/spacegate-k8s/Dockerfile)。
 - [原 Admin K8s 模板](../../resource/kube-manifests/spacegate-admin-server.yaml)：仍含旧 Nginx 挂载，不原样用于新 Admin。

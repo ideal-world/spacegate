@@ -1,0 +1,67 @@
+.gateway-picker {
+  margin-top: 18rpx;
+  margin-bottom: 10rpx;
+}
+
+.gateway-summary {
+  margin-top: 18rpx;
+  padding-top: 14rpx;
+  border-top: 1rpx solid #e5e7eb;
+}
+
+.gateway-summary-line {
+  display: flex;
+  justify-content: space-between;
+  gap: 18rpx;
+  padding: 8rpx 0;
+  font-size: 24rpx;
+}
+
+.gateway-summary-value {
+  min-width: 0;
+  max-width: 72%;
+  overflow-wrap: anywhere;
+  text-align: right;
+  font-family: monospace;
+}
+
+.stat {
+  padding: 22rpx;
+}
+
+.stat-value {
+  font-size: 44rpx;
+  font-weight: 700;
+  color: #1d4ed8;
+}
+
+.loading,
+.empty {
+  text-align: center;
+  padding: 30rpx 0;
+}
+
+.health-row {
+  margin-top: 14rpx;
+}
+
+.health-manage {
+  margin-top: 18rpx;
+}
+
+.route-preview {
+  border-top: 1rpx solid #e5e7eb;
+  margin-top: 18rpx;
+  padding-top: 18rpx;
+}
+
+.route-detail {
+  overflow-wrap: anywhere;
+  font-size: 24rpx;
+  margin-top: 8rpx;
+}
+
+.ai-guidance-text {
+  margin: 14rpx 0;
+  line-height: 1.6;
+}

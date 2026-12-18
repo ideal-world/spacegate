@@ -1,0 +1,12 @@
+[package]
+name = "hai-llm-protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Pure Rust zero-gateway LLM protocol codec, byte-span patcher, usage tracker, and OpenAI Responses <-> Chat Completions streaming converter"
+
+[dependencies]
+bytes = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }

@@ -1,0 +1,23 @@
+# 合并管理后台；网关独立构建与运行，CONFIG 对应同一份 K8s/文件配置。
+name: spacegate-admin
+services:
+  admin:
+    image: ${SPACEGATE_ADMIN_IMAGE:-spacegate-admin:local}
+    build:
+      context: ..
+      dockerfile: images/combined.Dockerfile
+      additional_contexts:
+        spacegate_src: ../..
+    restart: unless-stopped
+    env_file:
+      - ${SPACEGATE_ADMIN_ENV_FILE:-./spacegate-admin.env}
+    environment:
+      CONFIG: ${CONFIG:-file:/etc/spacegate}
+      GATEWAY_API_URL: ${GATEWAY_API_URL:-http://host.docker.internal:8888}
+      HAI_SERV_CORS_ORIGIN: ${HAI_SERV_CORS_ORIGIN:-http://127.0.0.1:9080,http://localhost:9080}
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    ports:
+      - '9080:9080'
+    volumes:
+      - '${SPACEGATE_CONFIG_DIR:?Set SPACEGATE_CONFIG_DIR to the gateway config directory}:/etc/spacegate:rw'
