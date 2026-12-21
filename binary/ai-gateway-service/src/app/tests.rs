@@ -3,6 +3,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn request_log_path_excludes_query_parameters() {
+        let uri: Uri = "/v1/admin/tenant-rate-limits?tenant=secret-tenant".parse().expect("valid URI");
+
+        assert_eq!(request_log_path(&uri), "/v1/admin/tenant-rate-limits");
+    }
+
+    #[test]
     fn extracts_upload_id_from_multipart_xml() {
         let xml = "<InitiateMultipartUploadResult><UploadId>a+b/c=</UploadId></InitiateMultipartUploadResult>";
         assert_eq!(extract_xml_tag(xml, "UploadId").as_deref(), Some("a+b/c="));
@@ -73,6 +80,74 @@ mod tests {
         assert_eq!(csv.rps, 15);
         assert_eq!(csv.burst, 30);
         assert_eq!(csv.cost, 2);
+    }
+
+    #[test]
+    fn rejects_tenant_rate_limit_cost_above_burst() {
+        let rule = TenantRateLimitRule {
+            tenant: "tenant-a".to_string(),
+            model: None,
+            path: None,
+            policy: None,
+            rps: 10,
+            burst: 2,
+            cost: 3,
+            ttl_secs: None,
+        };
+
+        let err = validate_tenant_rate_limit_rule(&rule).expect_err("cost above burst must be rejected");
+        assert_eq!(err.status, StatusCode::BAD_REQUEST);
+        assert!(err.message.contains("cost must be less than or equal to burst"));
+    }
+
+    #[test]
+    fn rejects_colon_in_admin_rate_limit_dimensions() {
+        for (field, rule) in [
+            (
+                "tenant",
+                TenantRateLimitRule {
+                    tenant: "tenant:a".to_string(),
+                    model: None,
+                    path: None,
+                    policy: None,
+                    rps: 10,
+                    burst: 20,
+                    cost: 1,
+                    ttl_secs: None,
+                },
+            ),
+            (
+                "model",
+                TenantRateLimitRule {
+                    tenant: "tenant-a".to_string(),
+                    model: Some("gpt:4".to_string()),
+                    path: None,
+                    policy: None,
+                    rps: 10,
+                    burst: 20,
+                    cost: 1,
+                    ttl_secs: None,
+                },
+            ),
+            (
+                "path",
+                TenantRateLimitRule {
+                    tenant: "tenant-a".to_string(),
+                    model: None,
+                    path: Some("/v1/chat:completions".to_string()),
+                    policy: None,
+                    rps: 10,
+                    burst: 20,
+                    cost: 1,
+                    ttl_secs: None,
+                },
+            ),
+        ] {
+            let err = validate_tenant_rate_limit_rule(&rule).expect_err("colon dimension must be rejected");
+            assert_eq!(err.status, StatusCode::BAD_REQUEST);
+            assert!(err.message.contains(field));
+            assert!(err.message.contains("must not contain ':'"));
+        }
     }
 
     #[test]

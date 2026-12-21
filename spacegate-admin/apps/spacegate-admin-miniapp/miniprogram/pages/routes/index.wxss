@@ -1,0 +1,100 @@
+.gateway-picker {
+  margin-bottom: 18rpx;
+}
+
+.route-empty {
+  padding: 20rpx 0;
+}
+
+.hint {
+  margin-top: 8rpx;
+}
+
+.rename-block {
+  margin-top: 16rpx;
+}
+
+.rename-input {
+  flex: 1;
+}
+
+.rule-card {
+  margin-top: 16rpx;
+  padding: 20rpx;
+  border: 1rpx solid #d9e0e8;
+  border-radius: 12rpx;
+}
+
+.match-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12rpx;
+  margin-top: 14rpx;
+  padding: 16rpx;
+  background: #f6f8fb;
+  border-radius: 10rpx;
+}
+
+.matcher-section,
+.rule-policy {
+  display: flex;
+  flex-direction: column;
+  gap: 10rpx;
+  margin-top: 14rpx;
+}
+
+.matcher-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8rpx;
+  padding: 12rpx;
+  border: 1rpx solid #e3e8ee;
+  border-radius: 8rpx;
+}
+
+.method-option {
+  display: inline-flex;
+  align-items: center;
+  margin: 4rpx 14rpx 4rpx 0;
+  font-size: 24rpx;
+}
+
+.modal-mask {
+  position: fixed;
+  z-index: 100;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 28rpx;
+  background: rgba(18, 28, 42, 0.48);
+}
+
+.backend-discovery-card {
+  width: 100%;
+  max-height: 82vh;
+  overflow: auto;
+}
+
+.wasm-binding-card {
+  width: 100%;
+  max-height: 86vh;
+  overflow: auto;
+}
+
+.backend-discovery-list {
+  max-height: 52vh;
+  overflow: auto;
+  margin: 16rpx 0;
+}
+
+.backend-discovery-list .list-item {
+  margin: 8rpx 0;
+  padding: 16rpx;
+  border: 1rpx solid #d9e0e8;
+  border-radius: 10rpx;
+}
+
+.backend-discovery-list .list-item:active {
+  background: #eaf2fb;
+}

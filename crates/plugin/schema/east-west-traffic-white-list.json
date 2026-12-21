@@ -1,0 +1,22 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "白名单配置",
+  "examples": [
+    {
+      "ip_list": [
+        "10.0.0.0/8"
+      ]
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "ip_list": {
+      "title": "IP白名单列表",
+      "default": [],
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

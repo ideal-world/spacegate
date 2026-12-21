@@ -1,0 +1,31 @@
+[package]
+name = "hai-model-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Pure Rust execution kernel for hai-model-gateway: HMAC edge trust, entry parsing, ModelAssetBindingV2, cred_upsert.lua credentials, capability routing, 4-state retry, protocol-aware output guard, and RWO Spool audit"
+
+[dependencies]
+base64 = { workspace = true }
+bytes = { workspace = true }
+chrono = { workspace = true }
+flate2 = { workspace = true }
+futures-util = { workspace = true }
+hai-llm-protocol = { workspace = true }
+hai-quota-core = { workspace = true }
+hex = { workspace = true }
+hmac = { workspace = true }
+http = { workspace = true }
+libc = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
+url = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

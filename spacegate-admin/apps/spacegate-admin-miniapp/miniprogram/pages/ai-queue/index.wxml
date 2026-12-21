@@ -1,0 +1,147 @@
+<view class="page">
+  <view class="header">
+    <view>
+      <view class="title">{{labels.mini_nav_ai_queue}}</view>
+      <view class="subtitle">AI Gateway</view>
+    </view>
+    <view class="row">
+      <view class="btn btn-ghost" bindtap="onBack">{{labels.mini_back}}</view>
+      <view class="btn btn-ghost" bindtap="loadRules">{{labels.mini_button_refresh}}</view>
+    </view>
+  </view>
+
+  <view wx:if="{{error}}" class="card error">{{error}}</view>
+
+  <view class="card">
+    <view class="item-title">{{labels.ai_host_title}}</view>
+    <button class="btn" loading="{{hostOpen && !hostReady}}" disabled="{{hostSaving}}" bindtap="onLoadHost">{{labels.ai_host_title}}</button>
+    <view wx:if="{{hostOpen && hostReady}}">
+      <view class="muted hint">{{labels.ai_host_reload_hint}}</view>
+      <view class="field"><text class="label">{{labels.plugin_image_url}}</text><input class="input" value="{{hostUrl}}" bindinput="onHostUrlInput" /></view>
+      <view class="field"><text class="label">{{labels.ai_host_service}}</text><input class="input" value="{{hostService}}" bindinput="onHostServiceInput" /></view>
+      <view class="field"><text class="label">{{labels.ai_host_plugin_name}}</text><input class="input" value="{{hostPluginName}}" bindinput="onHostNameInput" /></view>
+      <view class="field"><text class="label">{{labels.ai_host_fail_strategy}}</text><picker range="{{['fail_close', 'fail_open']}}" value="{{hostFailStrategy === 'fail_open' ? 1 : 0}}" bindchange="onHostStrategyChange"><view class="picker">{{hostFailStrategy}}</view></picker></view>
+      <view class="field"><text class="label">{{labels.ai_host_vm_pool}}</text><input class="input" type="number" value="{{hostVmPool}}" bindinput="onHostVmInput" /></view>
+      <view class="field"><text class="label">{{labels.ai_host_wait_pool}}</text><input class="input" type="number" value="{{hostWaitPool}}" bindinput="onHostWaitInput" /></view>
+      <view wx:if="{{hostSchemaFields.length}}">
+        <view wx:for="{{hostSchemaFields}}" wx:key="key" class="field">
+          <text class="label">{{item.label}}{{item.required ? ' *' : ''}}</text>
+          <picker wx:if="{{item.kind === 'enum'}}" range="{{item.options}}" range-key="label" value="{{item.selectedIndex}}" data-index="{{index}}" bindchange="onHostSchemaEnumChange">
+            <view class="picker">{{item.options[item.selectedIndex].label}}</view>
+          </picker>
+          <view wx:elif="{{item.kind === 'boolean'}}" class="row"><switch checked="{{item.checked}}" data-index="{{index}}" bindchange="onHostSchemaBooleanChange" /></view>
+          <input wx:elif="{{item.kind === 'string' || item.kind === 'number' || item.kind === 'integer'}}" class="input" type="{{item.kind === 'number' || item.kind === 'integer' ? 'digit' : 'text'}}" value="{{item.text}}" data-index="{{index}}" bindinput="onHostSchemaInput" />
+          <textarea wx:else class="textarea" value="{{item.text}}" data-index="{{index}}" bindinput="onHostSchemaInput" maxlength="-1"></textarea>
+        </view>
+      </view>
+      <view wx:else class="field"><text class="label">{{labels.ai_host_plugin_config}}</text><textarea class="textarea" value="{{hostConfigJson}}" bindinput="onHostConfigInput" maxlength="-1"></textarea></view>
+      <view wx:if="{{!hostSchemaJson}}" class="muted hint">{{labels.ai_host_schema_unavailable}}</view>
+      <view class="toolbar"><button class="btn" disabled="{{hostSaving}}" bindtap="onCloseHost">{{labels.mini_back}}</button><button class="btn btn-primary" loading="{{hostSaving}}" disabled="{{hostSaving}}" bindtap="onSaveHost">{{labels.mini_button_save}}</button></view>
+    </view>
+  </view>
+
+  <view class="card">
+    <view class="item-title">{{labels.mini_section_ai_rules}}</view>
+    <view class="grid filter-grid">
+      <input class="input" value="{{filterTenant}}" bindinput="onFilterTenantInput" placeholder="{{labels.mini_label_tenant}}" />
+      <input class="input" value="{{filterModel}}" bindinput="onFilterModelInput" placeholder="{{labels.mini_label_model}}" />
+      <input class="input" value="{{filterPath}}" bindinput="onFilterPathInput" placeholder="{{labels.mini_label_path}}" />
+      <picker range="{{policies}}" range-key="label" value="{{filterPolicyIndex}}" bindchange="onFilterPolicyChange">
+        <view class="picker">{{policies[filterPolicyIndex].label}}</view>
+      </picker>
+    </view>
+    <view class="toolbar">
+      <view class="btn" bindtap="loadRules">{{labels.search}}</view>
+      <view class="btn" bindtap="onResolve">{{labels.mini_button_resolve}}</view>
+      <view class="btn btn-primary" bindtap="onStartCreate">{{labels.mini_button_create}}</view>
+    </view>
+
+    <view wx:if="{{rules.length}}">
+      <view wx:for="{{rules}}" wx:key="index" class="list-item">
+        <view class="row">
+          <view class="item-title">{{item.summary}}</view>
+          <view class="btn" data-index="{{index}}" bindtap="onSelectRule">{{labels.mini_button_edit}}</view>
+        </view>
+        <view class="item-meta">{{item.preview}}</view>
+      </view>
+    </view>
+    <view wx:else class="muted">{{labels.mini_empty}}</view>
+  </view>
+
+  <view class="card">
+    <view class="row">
+      <view class="item-title">{{editingIndex >= 0 ? labels.mini_rule_editing : labels.mini_rule_new}}</view>
+      <view class="muted">#{{editingIndex + 1}}</view>
+    </view>
+    <view class="grid">
+      <view class="field">
+        <text class="label">{{labels.mini_label_tenant}}</text>
+        <input class="input" value="{{tenant}}" bindinput="onTenantInput" placeholder="tenant" />
+      </view>
+      <view class="field">
+        <text class="label">{{labels.mini_label_model}}</text>
+        <input class="input" value="{{model}}" bindinput="onModelInput" placeholder="model" />
+      </view>
+      <view class="field">
+        <text class="label">{{labels.mini_label_path}}</text>
+        <input class="input" value="{{path}}" bindinput="onPathInput" placeholder="/v1/chat" />
+      </view>
+      <view class="field">
+        <text class="label">{{labels.mini_label_policy}}</text>
+        <picker range="{{policies}}" range-key="label" value="{{policyIndex}}" bindchange="onPolicyChange">
+          <view class="picker">{{policies[policyIndex].label}}</view>
+        </picker>
+      </view>
+    </view>
+    <view class="grid">
+      <view class="field"><text class="label">{{labels.ai_rps}}</text><input class="input" type="digit" value="{{rps}}" data-field="rps" bindinput="onQuotaInput" /></view>
+      <view class="field"><text class="label">{{labels.ai_burst}}</text><input class="input" type="digit" value="{{burst}}" data-field="burst" bindinput="onQuotaInput" /></view>
+      <view class="field"><text class="label">{{labels.ai_cost}}</text><input class="input" type="digit" value="{{cost}}" data-field="cost" bindinput="onQuotaInput" /></view>
+      <view class="field"><text class="label">{{labels.ai_ttl}}</text><input class="input" type="digit" value="{{ttl}}" data-field="ttl" bindinput="onQuotaInput" placeholder="{{labels.ai_ttl_placeholder}}" /></view>
+    </view>
+    <view class="field">
+      <text class="label">{{labels.ai_key_preview}}</text>
+      <view class="pre">{{keyPreview}}</view>
+    </view>
+
+    <view class="field">
+      <text class="label">{{labels.mini_label_rule}}</text>
+      <textarea class="textarea textarea-tall" value="{{ruleJson}}" bindinput="onRuleJsonInput" maxlength="-1" ></textarea>
+    </view>
+    <view class="field">
+      <text class="label">{{labels.mini_label_extra}}</text>
+      <textarea class="textarea" value="{{extraJson}}" bindinput="onExtraInput" maxlength="-1" placeholder="{}" ></textarea>
+      <view class="muted hint">{{labels.mini_ai_extra_hint}}</view>
+    </view>
+
+    <view class="toolbar">
+      <button class="btn btn-danger" disabled="{{!originalRuleJson || saving}}" bindtap="onDeleteRule">{{labels.mini_button_delete}}</button>
+      <button class="btn btn-primary" loading="{{saving}}" disabled="{{saving}}" bindtap="onSaveRule">{{labels.mini_button_save}}</button>
+    </view>
+  </view>
+
+  <view class="card">
+    <view class="item-title">{{labels.mini_section_ai_tools}}</view>
+    <view class="field">
+      <text class="label">Plugin</text>
+      <input class="input" value="{{pluginName}}" bindinput="onPluginInput" placeholder="ai-gateway-queue" />
+    </view>
+    <view class="toolbar">
+      <view class="btn" bindtap="onReadme">{{labels.mini_button_readme}}</view>
+      <view class="btn" bindtap="onSchema">{{labels.mini_button_rule_schema}}</view>
+    </view>
+    <view wx:if="{{resolveJson}}">
+      <view class="label">{{labels.mini_resolve_result}}</view>
+      <view class="pre">{{resolveJson}}</view>
+    </view>
+    <view wx:if="{{schemaJson}}">
+      <view class="label">{{labels.mini_schema}}</view>
+      <view class="pre">{{schemaJson}}</view>
+    </view>
+    <view wx:if="{{readme}}">
+      <view class="label">{{labels.mini_readme}}</view>
+      <view class="pre">{{readme}}</view>
+    </view>
+  </view>
+  <view class="footer-space" ></view>
+</view>

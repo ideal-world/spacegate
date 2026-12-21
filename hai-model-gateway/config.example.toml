@@ -1,0 +1,67 @@
+# hai-model-gateway example configuration (M1a / M1.5 / M1b)
+# All fields can also be overridden via HAI_MGW_* environment variables.
+
+listen_addr = "0.0.0.0:18080"
+gateway_instance_id = "hai-model-gateway-0"
+internal_transport_mode = "network_policy" # "mtls" | "network_policy"
+enable_responses_api = true                # false for strict M1a Chat-only; true for M1.5 Responses <-> Chat
+
+[trust]
+enabled = true
+timestamp_mode = "warn" # "warn" (default, intranet-safe) | "off" | "enforce" (requires NTP)
+max_skew_ms = 30000
+
+[trust.keys]
+# Supports dual-active keys for zero-downtime secret rotation.
+k1 = "replace-with-k8s-secret-key-1"
+k2 = "replace-with-k8s-secret-key-2"
+
+[redis]
+# Leave empty in local standalone mode; point to shared single-master non-evicting Redis in production.
+url = ""
+binding_cache_ttl_secs = 60
+
+[queue]
+# Must match the shared K8s ConfigMap mounted by SpaceGate `hai-quota` during gray coexistence.
+namespace = "hai-default"
+epoch = "00000000-0000-0000-0000-000000000000"
+adopt_existing_epoch = true
+wait_timeout_ms = 15000
+poll_interval_ms = 50
+lease_ttl_ms = 30000
+renew_interval_ms = 8000
+rpc_timeout_ms = 1500
+retry_after_secs = 5
+
+[hub]
+base_url = "http://hai-hub-all:8080"
+service_token = ""
+observe_ingest_url = "http://hai-hub-all:8080/internal/observability/llm-audits"
+timeout_ms = 5000
+# Optional local compatibility bridge when testing against an unmodified legacy Hub.
+legacy_asset_fallback = false
+
+[spool]
+enabled = true
+root_dir = "./spool"
+max_bytes = 1073741824 # 1 GiB
+max_files = 100000
+metadata_reserve_ratio = 0.10 # 10% metadata-only reserve; never evicts ready/
+audit_retention_days = 90
+body_retention_days = 30
+drain_interval_secs = 10
+
+[s3]
+# Enterprise intranet S3/OBS for M1b authorized gzip bodies (never writes large bytea to Hub PG).
+enabled = false
+endpoint = "http://seaweedfs-s3:8333"
+bucket = "hai-audit-bodies"
+region = "us-east-1"
+access_key_id = ""
+secret_access_key = ""
+path_style = true
+
+[guard]
+enabled = true
+check_input = false
+blocked_keywords = []

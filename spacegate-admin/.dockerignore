@@ -1,0 +1,31 @@
+**/.git
+**/node_modules
+**/.pnpm-store
+**/.cache
+**/.svelte-kit
+**/.turbo
+**/build
+**/dist
+**/coverage
+**/playwright-report
+**/test-results
+**/src-tauri/target
+**/hash-core/target
+tmp
+**/*.tar
+.github
+.agents
+.claude
+.codex
+.opencode
+**/data
+*.log
+# 配置通过运行时注入；所有 .env 文件及私有覆盖都不进入镜像构建上下文。
+**/.env
+**/.env.*
+deploy/spacegate-admin.env
+# 运维模板与可能存在的私有发布副本均不参与镜像构建。
+deploy/k8s/
+**/.hai
+
+**/target

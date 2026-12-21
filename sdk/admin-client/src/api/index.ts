@@ -1,5 +1,5 @@
 import axios, { AxiosResponse, AxiosInstance, AxiosError } from 'axios'
-import { BackendHost, Config, ConfigItem, PluginAttributes, SgGateway, SgHttpRoute } from '../model'
+import { BackendHost, Config, ConfigItem, PluginAttributes, SgGateway, SgRoute } from '../model'
 import { PluginConfig } from '../model/PluginConfig'
 import { PluginInstanceId } from '../model/PluginInstanceId'
 export * from 'axios'
@@ -24,6 +24,16 @@ function pluginInstanceIdAsQuery(id: PluginInstanceId): URLSearchParams {
         } else if (typeof val === 'string') {
             param.set(q, val)
         }
+    }
+    return param
+}
+
+/** 构造插件创建和更新参数，空展示名称不发送给服务端。 */
+function pluginUpsertAsQuery(config: PluginConfig): URLSearchParams {
+    const param = pluginInstanceIdAsQuery(config)
+    const displayName = config.display_name?.trim()
+    if (displayName) {
+        param.set('display_name', displayName)
     }
     return param
 }
@@ -87,7 +97,7 @@ export async function getConfigItemRoute(
     gateway_name: string,
     route_name: string,
 
-): Promise<AxiosResponse<SgHttpRoute | null>> {
+): Promise<AxiosResponse<SgRoute | null>> {
     return getClient().axiosInstance.get(`/config/item/${gateway_name}/route/item/${route_name}`)
 }
 export async function getConfigItemRouteNames(
@@ -99,7 +109,7 @@ export async function getConfigItemRouteNames(
 export async function getConfigItemAllRoutes(
     gatewayName: string,
 
-): Promise<AxiosResponse<Record<string, SgHttpRoute>>> {
+): Promise<AxiosResponse<Record<string, SgRoute>>> {
     return getClient().axiosInstance.get(`/config/item/${gatewayName}/route/all`)
 }
 export async function getConfigItem(gatewayName: string,): Promise<AxiosResponse<ConfigItem | null>> {
@@ -145,12 +155,12 @@ export async function postConfigItemRoute(
     gateway_name: string,
     route_name: string,
 
-    route: SgHttpRoute,
+    route: SgRoute,
 ): Promise<AxiosResponse> {
     return getClient().axiosInstance.post(`/config/item/${gateway_name}/route/item/${route_name}`, route)
 }
 export async function postConfigPlugin(config: PluginConfig): Promise<AxiosResponse> {
-    const param = pluginInstanceIdAsQuery(config);
+    const param = pluginUpsertAsQuery(config);
     return getClient().axiosInstance.post(`/config/plugin?${param}`, config.spec)
 }
 /**********************************************
@@ -168,9 +178,18 @@ export async function putConfigItemRoute(
     gateway_name: string,
     route_name: string,
 
-    route: SgHttpRoute,
+    route: SgRoute,
 ): Promise<AxiosResponse> {
     return getClient().axiosInstance.put(`/config/item/${gateway_name}/route/item/${route_name}`, route)
+}
+
+/** Renames a route while preserving its complete configuration and backend bindings. */
+export async function renameConfigItemRoute(
+    gateway_name: string,
+    route_name: string,
+    route: SgRoute,
+): Promise<AxiosResponse> {
+    return getClient().axiosInstance.post(`/config/item/${gateway_name}/route/item/${route_name}/rename`, route)
 }
 
 export async function putConfigItem(
@@ -186,7 +205,7 @@ export async function putConfig(config: Config): Promise<AxiosResponse> {
 }
 
 export async function putConfigPlugin(config: PluginConfig): Promise<AxiosResponse> {
-    const param = pluginInstanceIdAsQuery(config);
+    const param = pluginUpsertAsQuery(config);
     return getClient().axiosInstance.put(`/config/plugin?${param}`, config.spec)
 }
 /**********************************************

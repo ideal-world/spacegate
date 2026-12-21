@@ -1,10 +1,10 @@
 [workspace]
 members = [
   "binary/spacegate",
-  "binary/admin-server",
   "binary/ai-gateway-service",
   "crates/extension/*",
   "crates/kernel",
+  "crates/plugin-abi",
   "crates/plugin",
   "crates/plugin-wasm",
   "crates/model",
@@ -19,6 +19,8 @@ exclude = [
   "crates/plugin-wasm/tests/spec_test_guest",
   "crates/plugin-wasm/tests/sdk_examples_guest",
   "crates/plugin-wasm/tests/on_tick_guest",
+  # Native C ABI 集成测试 fixture（刻意启用与宿主不同的 serde_json/preserve_order 特性以验证跨布局兼容）。
+  "crates/plugin/tests/abi_redis_fixture",
 ]
 resolver = "2"
 [profile.release]
@@ -50,6 +52,7 @@ rust-version = "1.76"
 
 [workspace.dependencies]
 spacegate-kernel = { version = "0.2.0-alpha.4", path = "./crates/kernel" }
+spacegate-plugin-abi = { version = "0.2.0-alpha.4", path = "./crates/plugin-abi" }
 spacegate-plugin = { version = "0.2.0-alpha.4", path = "./crates/plugin" }
 spacegate-config = { version = "0.2.0-alpha.4", path = "./crates/config" }
 spacegate-model = { version = "0.2.0-alpha.4", path = "./crates/model" }

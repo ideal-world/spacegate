@@ -5,7 +5,7 @@ use std::{
 };
 
 use hyper::{Request, Response, StatusCode};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use serde_json::Value;
 use spacegate_kernel::{extension::OriginalIpAddr, helper_layers::function::Inner, BoxError, SgBody, SgRequestExt, SgResponseExt};
@@ -15,13 +15,48 @@ use spacegate_ext_redis::redis::Script;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(example = "limit_schema_example", title = "限流插件配置"))]
 pub struct RateLimitPluginConfig {
     /// Maximum number of requests, default is 100
+    #[serde(default, deserialize_with = "deserialize_optional_u64_from_number_or_string")]
+    #[cfg_attr(feature = "schema", schemars(title = "最大请求数"))]
     pub max_request_number: Option<u64>,
     /// Time window in milliseconds, default is 1000ms
+    #[serde(default, deserialize_with = "deserialize_optional_u64_from_number_or_string")]
+    #[cfg_attr(feature = "schema", schemars(title = "时间窗口(毫秒)"))]
     pub time_window_ms: Option<u64>,
 
+    #[serde(default = "default_report_ext")]
+    #[cfg_attr(feature = "schema", schemars(title = "上报扩展"))]
     pub report_ext: Value,
+}
+
+/// Provides a complete rate-limit configuration for the generated plugin example.
+#[cfg(feature = "schema")]
+fn limit_schema_example() -> serde_json::Value {
+    serde_json::json!({
+        "max_request_number": 100,
+        "time_window_ms": 1000,
+        "report_ext": {"source": "gateway"}
+    })
+}
+
+fn default_report_ext() -> Value {
+    Value::Object(Default::default())
+}
+
+/// Reads current numeric values and legacy JSON strings without weakening invalid-value validation.
+fn deserialize_optional_u64_from_number_or_string<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Option::<Value>::deserialize(deserializer)?;
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(number)) => number.as_u64().map(Some).ok_or_else(|| serde::de::Error::custom("expected a non-negative integer")),
+        Some(Value::String(value)) => value.parse::<u64>().map(Some).map_err(|_| serde::de::Error::custom("expected a non-negative integer or decimal string")),
+        Some(_) => Err(serde::de::Error::custom("expected a non-negative integer or decimal string")),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -107,7 +142,7 @@ impl Plugin for RateLimitPlugin {
     async fn call(&self, req: Request<SgBody>, inner: Inner) -> Result<Response<SgBody>, BoxError> {
         let id = &self.id;
         let ip = req.extract::<OriginalIpAddr>().to_canonical();
-        let mut conn = req.get_redis_client_by_gateway_name().ok_or("missing gateway name")?.get_conn().await;
+        let mut conn = req.get_redis_client_by_gateway_name().ok_or("missing gateway name")?.get_conn().await?;
 
         const EXCEEDED: i32 = 0;
         let result: i32 = script()
@@ -150,3 +185,20 @@ impl Plugin for RateLimitPlugin {
 
 #[cfg(feature = "schema")]
 crate::schema! { RateLimitPlugin, RateLimitPluginConfig }
+
+#[cfg(test)]
+mod tests {
+    use super::RateLimitPluginConfig;
+
+    #[test]
+    fn accepts_legacy_string_values_for_numeric_limit_fields() {
+        let config: RateLimitPluginConfig = serde_json::from_value(serde_json::json!({
+            "max_request_number": "23",
+            "time_window_ms": "1000"
+        }))
+        .expect("legacy numeric strings should remain readable");
+
+        assert_eq!(config.max_request_number, Some(23));
+        assert_eq!(config.time_window_ms, Some(1000));
+    }
+}

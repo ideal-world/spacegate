@@ -118,7 +118,7 @@ SpaceGate 支持的 URL 形式：
 | 本地 Harbor（HTTP） | `oci+http://localhost:9081/ai-gateway/ai-gateway-queue:v1.0.0` |
 | K8s 拉取宿主机 Harbor（Docker Desktop） | `oci+http://host.docker.internal:9081/ai-gateway/ai-gateway-queue:v1.0.0` |
 
-完整配置示例（含校验与私有仓库凭证）可参考工作区 `open-source/harbor/plugins/wasm.ai-gateway-queue.oci.json`（与 `ai-gateway-dev` 同级目录下的 Harbor 联调配置）：
+完整配置示例。部署时从目标环境的密钥管理系统提供仓库凭据：
 
 ```json
 {
@@ -126,8 +126,8 @@ SpaceGate 支持的 URL 形式：
   "sha256": "sha256:<编译产物 shasum -a 256 输出>",
   "oci_auth": {
     "registry": "host.docker.internal:9081",
-    "username": "admin",
-    "password": "Harbor12345"
+    "username": "<registry credential>",
+    "password": "<registry credential>"
   },
   "fail_strategy": "fail_close",
   "plugin_name": "ai-gateway-queue",
@@ -192,7 +192,7 @@ AI_REQUIRE_HTTPS_CALLBACK=false
 可参考：
 
 - 文件模板：[`resource/ai-gateway-demo/plugin/wasm.ai-gateway-queue.json`](../../resource/ai-gateway-demo/plugin/wasm.ai-gateway-queue.json)
-- **管理界面操作步骤**：[`docs/ai-gateway-queue-admin-ui-guide.md`](../../docs/ai-gateway-queue-admin-ui-guide.md)
+- **生产 CRD 配置步骤**：[`docs/k8s/production-deployment.md`](../../docs/k8s/production-deployment.md)
 
 关键配置项：
 

@@ -2,7 +2,7 @@ use base64::{engine::general_purpose, Engine as _};
 use futures_util::future::join_all;
 use gateway::{SgListener, SgParameters, SgProtocolConfig, SgTlsConfig};
 use http_route::SgHttpRouteRule;
-use k8s_gateway_api::{Gateway, HttpRoute, Listener};
+use k8s_gateway_api::{Gateway, HttpRoute, Listener, ParentReference};
 use k8s_openapi::api::core::v1::Secret;
 use kube::{api::ListParams, Api, ResourceExt};
 use serde_json::{json, Value};
@@ -10,17 +10,18 @@ use spacegate_model::{
     ext::k8s::{
         crd::{
             http_spaceroute::HttpSpaceroute,
+            mcp_route::McpRoute,
             sg_filter::{K8sSgFilterSpecTargetRef, SgFilter},
             wasm_plugin::WasmPlugin,
         },
         helper_struct::SgTargetKind,
     },
-    PluginInstanceId,
+    PluginBinding, PluginInstanceId,
 };
 
 use crate::{
-    constants::{self, GATEWAY_CLASS_NAME},
-    model::{gateway, http_route, PluginConfig, SgGateway, SgHttpRoute},
+    constants,
+    model::{gateway, http_route, PluginConfig, SgGateway, SgHttpRoute, SgMcpRoute, SgRoute, SgRouteKind},
     service::Retrieve,
     BoxError, BoxResult,
 };
@@ -30,17 +31,23 @@ use super::{
         filter_k8s_conv::PluginConfigConv,
         gateway_k8s_conv::SgParametersConv as _,
         higress_wasm_plugin_conv::{sort_higress_wasm_plugins, HigressWasmPluginConv as _},
-        route_k8s_conv::SgHttpRouteRuleConv as _,
+        route_k8s_conv::{SgBackendRefConv as _, SgHttpRouteRuleConv as _},
     },
-    K8s,
+    gateway_uses_class, K8s,
 };
+
+/// Checks whether a route parent reference targets a Gateway in its current namespace.
+/// Kubernetes treats an omitted parent reference namespace as the Route namespace.
+fn route_parent_refs_include_gateway(parent_refs: Option<&[ParentReference]>, gateway_name: &str, gateway_namespace: &str) -> bool {
+    parent_refs.into_iter().flatten().any(|parent_ref| parent_ref.name == gateway_name && parent_ref.namespace.as_deref().unwrap_or(gateway_namespace) == gateway_namespace)
+}
 
 impl Retrieve for K8s {
     async fn retrieve_config_item_gateway(&self, gateway_name: &str) -> BoxResult<Option<SgGateway>> {
         let gateway_api: Api<Gateway> = self.get_namespace_api();
 
         let result = if let Some(gateway_obj) = gateway_api.get_opt(gateway_name).await?.and_then(|gateway_obj| {
-            if gateway_obj.spec.gateway_class_name == GATEWAY_CLASS_NAME {
+            if gateway_uses_class(&gateway_obj, &self.gateway_class_name) {
                 Some(gateway_obj)
             } else {
                 None
@@ -54,40 +61,35 @@ impl Retrieve for K8s {
         Ok(result)
     }
 
-    async fn retrieve_config_item_route(&self, gateway_name: &str, route_name: &str) -> BoxResult<Option<SgHttpRoute>> {
+    async fn retrieve_config_item_route(&self, gateway_name: &str, route_name: &str) -> BoxResult<Option<SgRoute>> {
         let http_spaceroute_api: Api<HttpSpaceroute> = self.get_namespace_api();
         let httproute_api: Api<HttpRoute> = self.get_namespace_api();
+        let mcp_route_api: Api<McpRoute> = self.get_namespace_api();
 
-        let result = if let Some(httpspaceroute) = http_spaceroute_api.get_opt(route_name).await?.and_then(|http_route_obj| {
-            if http_route_obj
-                .spec
-                .inner
-                .parent_refs
-                .as_ref()
-                .map(|parent_refs| parent_refs.iter().any(|parent_ref| parent_ref.namespace == http_route_obj.namespace() && parent_ref.name == gateway_name))
-                .unwrap_or(false)
-            {
+        let result = if let Some(mcp_route) = mcp_route_api.get_opt(route_name).await?.and_then(|mcp_route_obj| {
+            if route_parent_refs_include_gateway(mcp_route_obj.spec.inner.parent_refs.as_deref(), gateway_name, &self.namespace) {
+                Some(mcp_route_obj)
+            } else {
+                None
+            }
+        }) {
+            Some(SgRoute::Mcp(self.kube_mcproute_2_sg_route(mcp_route).await?))
+        } else if let Some(httpspaceroute) = http_spaceroute_api.get_opt(route_name).await?.and_then(|http_route_obj| {
+            if route_parent_refs_include_gateway(http_route_obj.spec.inner.parent_refs.as_deref(), gateway_name, &self.namespace) {
                 Some(http_route_obj)
             } else {
                 None
             }
         }) {
-            Some(self.kube_httpspaceroute_2_sg_route(httpspaceroute).await?)
+            Some(SgRoute::Http(self.kube_httpspaceroute_2_sg_route(httpspaceroute).await?))
         } else if let Some(http_route) = httproute_api.get_opt(route_name).await?.and_then(|http_route| {
-            if http_route
-                .spec
-                .inner
-                .parent_refs
-                .as_ref()
-                .map(|parent_refs| parent_refs.iter().any(|parent_ref| parent_ref.namespace == http_route.namespace() && parent_ref.name == gateway_name))
-                .unwrap_or(false)
-            {
+            if route_parent_refs_include_gateway(http_route.spec.inner.parent_refs.as_deref(), gateway_name, &self.namespace) {
                 Some(http_route)
             } else {
                 None
             }
         }) {
-            Some(self.kube_httproute_2_sg_route(http_route).await?)
+            Some(SgRoute::Http(self.kube_httproute_2_sg_route(http_route).await?))
         } else {
             None
         };
@@ -98,37 +100,31 @@ impl Retrieve for K8s {
     async fn retrieve_config_item_route_names(&self, name: &str) -> BoxResult<Vec<String>> {
         let http_spaceroute_api: Api<HttpSpaceroute> = self.get_namespace_api();
         let httproute_api: Api<HttpRoute> = self.get_namespace_api();
+        let mcp_route_api: Api<McpRoute> = self.get_namespace_api();
 
-        let mut result: Vec<String> = http_spaceroute_api
+        let mut result: Vec<String> = mcp_route_api
             .list(&ListParams::default())
             .await?
             .iter()
-            .filter(|route| {
-                route
-                    .spec
-                    .inner
-                    .parent_refs
-                    .as_ref()
-                    .map(|parent_refs| parent_refs.iter().any(|parent_ref| parent_ref.namespace == route.namespace() && parent_ref.name == name))
-                    .unwrap_or(false)
-            })
+            .filter(|route| route_parent_refs_include_gateway(route.spec.inner.parent_refs.as_deref(), name, &self.namespace))
             .map(|route| route.name_any())
             .collect();
+
+        result.extend(
+            http_spaceroute_api
+                .list(&ListParams::default())
+                .await?
+                .iter()
+                .filter(|route| route_parent_refs_include_gateway(route.spec.inner.parent_refs.as_deref(), name, &self.namespace))
+                .map(|route| route.name_any()),
+        );
 
         result.extend(
             httproute_api
                 .list(&ListParams::default())
                 .await?
                 .iter()
-                .filter(|route| {
-                    route
-                        .spec
-                        .inner
-                        .parent_refs
-                        .as_ref()
-                        .map(|parent_refs| parent_refs.iter().any(|parent_ref| parent_ref.namespace == route.namespace() && parent_ref.name == name))
-                        .unwrap_or(false)
-                })
+                .filter(|route| route_parent_refs_include_gateway(route.spec.inner.parent_refs.as_deref(), name, &self.namespace))
                 .map(|route| route.name_any()),
         );
 
@@ -138,7 +134,13 @@ impl Retrieve for K8s {
     async fn retrieve_config_names(&self) -> BoxResult<Vec<String>> {
         let gateway_api: Api<Gateway> = self.get_namespace_api();
 
-        let result = gateway_api.list(&ListParams::default()).await?.iter().map(|gateway| gateway.name_any()).collect();
+        let result = gateway_api
+            .list(&ListParams::default())
+            .await?
+            .iter()
+            .filter(|gateway| gateway_uses_class(gateway, &self.gateway_class_name))
+            .map(|gateway| gateway.name_any())
+            .collect();
 
         Ok(result)
     }
@@ -196,6 +198,27 @@ impl Retrieve for K8s {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use k8s_gateway_api::ParentReference;
+
+    use super::route_parent_refs_include_gateway;
+
+    #[test]
+    fn omitted_parent_namespace_targets_gateway_in_current_namespace() {
+        let parent_refs = vec![ParentReference {
+            group: None,
+            kind: None,
+            namespace: None,
+            name: "gateway".to_string(),
+            section_name: None,
+            port: None,
+        }];
+
+        assert!(route_parent_refs_include_gateway(Some(&parent_refs), "gateway", "ai-hai"));
+    }
+}
+
 impl K8s {
     pub(crate) const HTTP2_KEY: &'static str = "http2";
     pub(crate) const HTTP2_ENABLE: &'static str = "true";
@@ -215,6 +238,7 @@ impl K8s {
                 kind: SgTargetKind::Gateway.into(),
                 name: gateway_name.clone(),
                 namespace: gateway_obj.namespace(),
+                priority: 0,
             })
             .await?;
         plugins.extend(self.retrieve_higress_gateway_plugins(gateway_obj.namespace()).await?);
@@ -241,6 +265,7 @@ impl K8s {
                 kind,
                 name: route_name.clone(),
                 namespace: httpspace_route.namespace(),
+                priority: 0,
             })
             .await?;
         let mut route = SgHttpRoute {
@@ -263,13 +288,45 @@ impl K8s {
         self.kube_httpspaceroute_2_sg_route(http_route.into()).await
     }
 
-    async fn retrieve_config_item_filters(&self, target: K8sSgFilterSpecTargetRef) -> BoxResult<Vec<PluginInstanceId>> {
+    async fn kube_mcproute_2_sg_route(&self, mcp_route: McpRoute) -> BoxResult<SgMcpRoute> {
+        let route_name = mcp_route.name_any();
+        let namespace = mcp_route.namespace();
+        let plugins = self
+            .retrieve_config_item_filters(K8sSgFilterSpecTargetRef {
+                kind: SgTargetKind::McpRoute.into(),
+                name: route_name.clone(),
+                namespace: mcp_route.namespace(),
+                priority: 0,
+            })
+            .await?;
+        let mut route = SgMcpRoute {
+            kind: SgRouteKind::McpRoute,
+            route_name,
+            hostnames: mcp_route.spec.hostnames,
+            transport: mcp_route.spec.transport,
+            path: mcp_route.spec.path,
+            legacy_sse: mcp_route.spec.legacy_sse,
+            backends: mcp_route
+                .spec
+                .backend_refs
+                .into_iter()
+                .filter_map(|backend| spacegate_model::SgBackendRef::from_kube_httproute(backend).transpose())
+                .collect::<BoxResult<Vec<_>>>()?,
+            plugins,
+            timeout_mode: mcp_route.spec.timeout_mode,
+            session_affinity: mcp_route.spec.session_affinity,
+        };
+        self.apply_higress_wasm_mcp_route_plugins(&mut route, namespace).await?;
+        Ok(route)
+    }
+
+    async fn retrieve_config_item_filters(&self, target: K8sSgFilterSpecTargetRef) -> BoxResult<Vec<PluginBinding>> {
         let kind = target.kind;
         let name = target.name;
         let namespace = target.namespace.unwrap_or(self.namespace.to_string());
 
         let filter_api: Api<SgFilter> = self.get_all_api();
-        let plugin_ids: Vec<PluginInstanceId> = filter_api
+        let plugin_ids: Vec<PluginBinding> = filter_api
             .list(&ListParams::default())
             .await
             .map_err(Box::new)?
@@ -281,13 +338,26 @@ impl K8s {
                         && target_ref.namespace.as_deref().unwrap_or("default").eq_ignore_ascii_case(&namespace)
                 })
             })
-            .flat_map(|filter_obj| PluginConfig::from_first_filter_obj(filter_obj).map(|f| f.into()))
+            .flat_map(|filter_obj| {
+                let priority = filter_obj
+                    .spec
+                    .target_refs
+                    .iter()
+                    .find(|target_ref| {
+                        target_ref.kind.eq_ignore_ascii_case(&kind)
+                            && target_ref.name.eq_ignore_ascii_case(&name)
+                            && target_ref.namespace.as_deref().unwrap_or("default").eq_ignore_ascii_case(&namespace)
+                    })
+                    .map(|target_ref| target_ref.priority)
+                    .unwrap_or_default();
+                PluginConfig::from_first_filter_obj(filter_obj).map(|config| PluginBinding::from(PluginInstanceId::from(config)).with_priority(priority))
+            })
             .collect();
         let plugin_ids = plugin_ids;
 
         if !plugin_ids.is_empty() {
             let mut filter_vec = String::new();
-            plugin_ids.clone().into_iter().for_each(|id| filter_vec.push_str(&format!("plugin:{{id:{}}},", id)));
+            plugin_ids.clone().into_iter().for_each(|binding| filter_vec.push_str(&format!("plugin:{{id:{}}},", binding.id)));
             tracing::trace!("[SG.Common] {namespace}.{kind}.{name} filter found: {}", filter_vec.trim_end_matches(','));
         }
 
@@ -366,12 +436,12 @@ impl K8s {
         .collect()
     }
 
-    async fn retrieve_higress_gateway_plugins(&self, namespace: Option<String>) -> BoxResult<Vec<PluginInstanceId>> {
+    async fn retrieve_higress_gateway_plugins(&self, namespace: Option<String>) -> BoxResult<Vec<PluginBinding>> {
         let namespace = namespace.unwrap_or_else(|| self.namespace.to_string());
         let wasm_plugin_api: Api<WasmPlugin> = self.get_specify_namespace_api(&namespace);
         let mut wasm_plugins = wasm_plugin_api.list(&ListParams::default()).await?.items;
         sort_higress_wasm_plugins(&mut wasm_plugins);
-        Ok(wasm_plugins.into_iter().filter_map(|p| p.gateway_plugin_id()).collect())
+        Ok(wasm_plugins.into_iter().filter_map(|p| p.gateway_plugin_id()).map(PluginBinding::from).collect())
     }
 
     async fn apply_higress_wasm_route_plugins(&self, route: &mut SgHttpRoute, namespace: Option<String>) -> BoxResult<()> {
@@ -382,11 +452,27 @@ impl K8s {
         let hostnames = route.hostnames.as_deref();
 
         for plugin in wasm_plugins {
-            route.plugins.extend(plugin.route_plugin_ids(&route.route_name, hostnames));
+            route.plugins.extend(plugin.route_plugin_ids(&route.route_name, hostnames).into_iter().map(PluginBinding::from));
             for rule in &mut route.rules {
                 for backend in &mut rule.backends {
-                    backend.plugins.extend(plugin.backend_plugin_ids(backend));
+                    backend.plugins.extend(plugin.backend_plugin_ids(backend).into_iter().map(PluginBinding::from));
                 }
+            }
+        }
+        Ok(())
+    }
+
+    async fn apply_higress_wasm_mcp_route_plugins(&self, route: &mut SgMcpRoute, namespace: Option<String>) -> BoxResult<()> {
+        let namespace = namespace.unwrap_or_else(|| self.namespace.to_string());
+        let wasm_plugin_api: Api<WasmPlugin> = self.get_specify_namespace_api(&namespace);
+        let mut wasm_plugins = wasm_plugin_api.list(&ListParams::default()).await?.items;
+        sort_higress_wasm_plugins(&mut wasm_plugins);
+        let hostnames = route.hostnames.as_deref();
+
+        for plugin in wasm_plugins {
+            route.plugins.extend(plugin.route_plugin_ids(&route.route_name, hostnames).into_iter().map(PluginBinding::from));
+            for backend in &mut route.backends {
+                backend.plugins.extend(plugin.backend_plugin_ids(backend).into_iter().map(PluginBinding::from));
             }
         }
         Ok(())

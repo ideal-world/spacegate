@@ -1,0 +1,18 @@
+[package]
+name = "hai-quota-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Shared quota admission, lease heartbeat, and priority sync-queue engine compatible with legacy SpaceGate hai-quota Redis protocol (without JSON rewrite coupling)"
+
+[dependencies]
+chrono = { workspace = true }
+redis = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }

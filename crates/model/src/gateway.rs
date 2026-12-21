@@ -2,7 +2,7 @@ use std::{fmt::Display, net::IpAddr};
 
 use serde::{Deserialize, Serialize};
 
-use super::{observability::ObservabilityConfig, plugin::PluginInstanceId};
+use super::{observability::ObservabilityConfig, plugin::PluginBinding};
 
 /// Gateway represents an instance of a service-traffic handling infrastructure
 /// by binding Listeners to a set of IP addresses.
@@ -12,7 +12,7 @@ use super::{observability::ObservabilityConfig, plugin::PluginInstanceId};
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS), ts(export))]
 #[serde(default)]
 /// Name of the Gateway. Global Unique.
-pub struct SgGateway<P = PluginInstanceId> {
+pub struct SgGateway<P = PluginBinding> {
     pub name: String,
     /// Some parameters necessary for the gateway.
     pub parameters: SgParameters,
@@ -57,6 +57,18 @@ pub struct SgParameters {
     #[serde(skip_serializing_if = "Option::is_none")]
     /// Redis access Url, Url with permission information.
     pub redis_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Maximum number of Redis connections this gateway may borrow concurrently.
+    pub redis_pool_max_size: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Maximum time in milliseconds to wait for an available Redis connection.
+    pub redis_pool_wait_timeout_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Maximum time in milliseconds to establish a Redis connection.
+    pub redis_pool_create_timeout_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Maximum time in milliseconds to validate a Redis connection before reuse.
+    pub redis_pool_recycle_timeout_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     /// Gateway Log_Level
     pub log_level: Option<String>,

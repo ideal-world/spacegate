@@ -28,5 +28,7 @@ util/gh-pages/lints.json
 # dev script
 devsh/*
 .uuid
-scripts
+/scripts/
 mix
+superpowers/
+dist/

@@ -1,0 +1,41 @@
+# =============================================================================
+# SpaceGate 上游适配器配置
+# =============================================================================
+#
+# 新控制面通过本配置调用既有 Rust admin-server 和 AI Gateway 管理接口。
+# 凭据只来自服务端环境变量或 Secret 管理；不要把 ak/sk 写入 YAML、镜像或前端变量。
+# 键名采用 camelCase，core.config 会自动映射为 HAI_SPACEGATE_<KEY> 环境变量。
+# =============================================================================
+
+# Rust admin-server 基地址；生产应只在内网可达。
+adminBaseUrl: ${HAI_SPACEGATE_ADMINBASEURL:http://127.0.0.1:9992}
+
+# 服务身份 ak/sk；两者必须同时配置，否则 allowInsecure 必须为 true。
+adminAk: ${HAI_SPACEGATE_ADMINAK:}
+adminSk: ${HAI_SPACEGATE_ADMINSK:}
+
+# AI Gateway 管理接口基地址（/v1/admin/...），独立于 Rust admin-server。
+aiGatewayBaseUrl: ${HAI_SPACEGATE_AIGATEWAYBASEURL:http://127.0.0.1:18080}
+
+# 原生 hai-quota 管理目标白名单，tokenEnv 只引用服务端私有环境变量。
+# 示例：[{id: local, gateway: hai-hub, baseUrl: 'http://127.0.0.1:8888', tokenEnv: HAI_QUEUE_ADMIN_TOKEN}]
+# api_port 可覆盖默认端口；不要填写旧 ai-gateway-service 的 18080。
+nativeQueueTargets: ${HAI_SPACEGATE_NATIVEQUEUETARGETS:[]}
+
+# 默认 environment 只读，沿用上面的部署目标，不访问目标配置表。
+# database 允许管理员在 AI 限流页维护目标；首次保存前仍沿用环境目标。
+nativeQueueTargetMode: ${HAI_SPACEGATE_NATIVEQUEUETARGETMODE:environment}
+
+# database 模式允许保存的完整基地址及对应 Secret 引用，页面不可修改此可信清单。
+# 只匹配规范化后的完整地址（包括端口、路径），不接受任意环境变量引用或 HTTP 重定向。
+# 示例：[{baseUrl: 'http://spacegate:8888', tokenEnvs: [HAI_QUEUE_ADMIN_TOKEN]}]
+nativeQueueTargetAllowlist: ${HAI_SPACEGATE_NATIVEQUEUETARGETALLOWLIST:[]}
+
+# 仅在本地或明确无认证的上游使用；false 时缺少 ak/sk 会直接报配置错误，不会静默降级。
+allowInsecure: ${HAI_SPACEGATE_ALLOWINSECURE:false}
+
+# 单次上游请求超时（毫秒）。
+requestTimeoutMs: ${HAI_SPACEGATE_REQUESTTIMEOUTMS:10000}
+
+# 上游 JWT 内存缓存时长（秒）；遇到 401 会提前失效并重新登录。
+tokenTtlSeconds: ${HAI_SPACEGATE_TOKENTTLSECONDS:3000}

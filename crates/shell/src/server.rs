@@ -7,12 +7,15 @@ use std::{
 use crate::config::{matches_convert::convert_config_to_kernel, plugin_filter_dto::global_batch_mount_plugin, PluginConfig, SgProtocolConfig, SgTlsMode};
 
 use hyper::Version;
-use spacegate_config::{BackendHost, Config, ConfigItem};
+use spacegate_config::{
+    BackendHost, Config, ConfigItem, McpSessionAffinity, SgBalancePolicy, SgHttpMethodMatch, SgHttpPathMatch, SgHttpRouteMatch, SgMcpRoute, SgMcpTransport, SgRoute, TimeoutMode,
+};
 use spacegate_kernel::{
+    helper_layers::mcp_proxy::{McpProxyLayer, McpTransport},
     helper_layers::reload::Reloader,
     listener::SgListen,
     service::http_gateway::{builder::default_gateway_route_fallback, create_http_router, HttpRouterService},
-    ArcHyperService, BoxError,
+    ArcHyperService, BoxError, BoxLayer,
 };
 use spacegate_plugin::{mount::MountPointIndex, PluginRepository};
 use std::time::Duration;
@@ -25,11 +28,12 @@ use tokio_util::sync::CancellationToken;
 
 fn collect_http_route(
     gateway_name: Arc<str>,
-    http_routes: impl IntoIterator<Item = (String, crate::SgHttpRoute)>,
+    http_routes: impl IntoIterator<Item = (String, SgRoute)>,
 ) -> Result<HashMap<String, spacegate_kernel::service::http_route::HttpRoute>, BoxError> {
     http_routes
         .into_iter()
         .map(|(name, route)| {
+            let (route, mcp_transport) = compile_route(route);
             let route_name: Arc<str> = name.clone().into();
             let mount_index = MountPointIndex::HttpRoute {
                 gateway: gateway_name.clone(),
@@ -47,6 +51,14 @@ fn collect_http_route(
                         route: route_name.clone(),
                     };
                     let mut builder = spacegate_kernel::service::http_route::HttpRouteRule::builder();
+                    if let Some(transport) = mcp_transport.clone() {
+                        let transport = if transport == "streamable_http" {
+                            McpTransport::StreamableHttp
+                        } else {
+                            McpTransport::LegacySse
+                        };
+                        builder = builder.plugin(BoxLayer::new(McpProxyLayer::new(transport)));
+                    }
                     builder = if let Some(matches) = route_rule.matches {
                         builder.matches(matches.into_iter().map(convert_config_to_kernel).collect::<Result<Vec<_>, _>>()?)
                     } else {
@@ -84,6 +96,9 @@ fn collect_http_route(
                             if let Some(timeout) = backend.timeout_ms.map(|timeout| Duration::from_millis(timeout as u64)) {
                                 builder = builder.timeout(timeout)
                             }
+                            if backend.timeout_mode == Some(TimeoutMode::Disabled) {
+                                builder = builder.disable_timeout()
+                            }
                             let mut layer = if let BackendHost::File { path } = backend.host {
                                 builder.file().path(path).build()
                             } else if let Some(protocol) = backend.protocol {
@@ -104,6 +119,16 @@ fn collect_http_route(
                     if let Some(timeout) = route_rule.timeout_ms {
                         builder = builder.timeout(Duration::from_millis(timeout as u64));
                     }
+                    if route_rule.timeout_mode == Some(TimeoutMode::Disabled) {
+                        builder = builder.disable_timeout();
+                    }
+                    if let Some(policy) = route_rule.balance_policy {
+                        builder = builder.balance_policy(match policy {
+                            SgBalancePolicy::Random => spacegate_kernel::service::http_route::BalancePolicyEnum::Random,
+                            SgBalancePolicy::IpHash => spacegate_kernel::service::http_route::BalancePolicyEnum::IpHash,
+                            SgBalancePolicy::McpSession => spacegate_kernel::service::http_route::BalancePolicyEnum::McpSession,
+                        });
+                    }
                     let mut layer = builder.build();
                     global_batch_mount_plugin(route_rule.plugins, &mut layer, mount_index);
                     Result::<_, BoxError>::Ok(layer)
@@ -115,6 +140,69 @@ fn collect_http_route(
             Ok((name, layer))
         })
         .collect::<Result<HashMap<String, _>, _>>()
+}
+
+fn compile_route(route: SgRoute) -> (crate::SgHttpRoute, Option<String>) {
+    match route {
+        SgRoute::Http(route) => (route, None),
+        SgRoute::Mcp(route) => compile_mcp_route_to_http_route(route),
+    }
+}
+
+fn compile_mcp_route_to_http_route(route: SgMcpRoute) -> (crate::SgHttpRoute, Option<String>) {
+    let transport = route.transport.clone();
+    let matches = match route.transport {
+        SgMcpTransport::StreamableHttp => vec![
+            mcp_path_method_match(route.path.clone(), "GET"),
+            mcp_path_method_match(route.path.clone(), "POST"),
+            mcp_path_method_match(route.path.clone(), "DELETE"),
+        ],
+        SgMcpTransport::LegacySse => {
+            let legacy = route.legacy_sse.unwrap_or_else(|| spacegate_config::SgMcpLegacySse {
+                sse_path: "/sse".to_string(),
+                message_path: "/message".to_string(),
+            });
+            vec![mcp_path_method_match(legacy.sse_path, "GET"), mcp_path_method_match(legacy.message_path, "POST")]
+        }
+    };
+    let timeout_mode = route.timeout_mode;
+    let session_affinity = route.session_affinity;
+    (
+        crate::SgHttpRoute {
+            route_name: route.route_name,
+            hostnames: route.hostnames,
+            plugins: route.plugins,
+            rules: vec![spacegate_config::SgHttpRouteRule {
+                matches: Some(matches),
+                plugins: Vec::new(),
+                backends: route
+                    .backends
+                    .into_iter()
+                    .map(|mut backend| {
+                        backend.timeout_mode.get_or_insert(timeout_mode.clone());
+                        backend
+                    })
+                    .collect(),
+                timeout_ms: None,
+                timeout_mode: Some(timeout_mode),
+                balance_policy: (session_affinity == McpSessionAffinity::McpSession).then_some(spacegate_config::SgBalancePolicy::McpSession),
+            }],
+            priority: 1,
+        },
+        Some(match transport {
+            SgMcpTransport::StreamableHttp => "streamable_http".to_string(),
+            SgMcpTransport::LegacySse => "legacy_sse".to_string(),
+        }),
+    )
+}
+
+fn mcp_path_method_match(path: String, method: impl Into<String>) -> SgHttpRouteMatch {
+    SgHttpRouteMatch {
+        path: Some(SgHttpPathMatch::Exact { value: path, replace: None }),
+        header: None,
+        query: None,
+        method: Some(vec![SgHttpMethodMatch(method.into())]),
+    }
 }
 
 /// Create a gateway service from plugins and http_routes
@@ -134,7 +222,7 @@ pub(crate) fn create_service(item: ConfigItem, reloader: Reloader<HttpRouterServ
 }
 
 /// create a new sg gateway route, which can be sent to reloader
-pub(crate) fn create_router_service(gateway_name: Arc<str>, http_routes: BTreeMap<String, crate::SgHttpRoute>) -> Result<HttpRouterService, BoxError> {
+pub(crate) fn create_router_service(gateway_name: Arc<str>, http_routes: BTreeMap<String, SgRoute>) -> Result<HttpRouterService, BoxError> {
     let routes = collect_http_route(gateway_name, http_routes.clone())?;
     let service = create_http_router(routes.values(), default_gateway_route_fallback());
     Ok(service)
@@ -165,7 +253,11 @@ pub static GLOBAL_STORE: OnceLock<Arc<Mutex<HashMap<String, RunningSgGateway>>>>
 impl RunningSgGateway {
     pub async fn global_init(config: Config, signal: CancellationToken) {
         for (id, spec) in config.plugins.into_inner() {
-            if let Err(err) = PluginRepository::global().create_or_update_instance(PluginConfig { id: id.clone(), spec }) {
+            if let Err(err) = PluginRepository::global().create_or_update_instance(PluginConfig {
+                id: id.clone(),
+                display_name: None,
+                spec,
+            }) {
                 tracing::error!("[SG.Config] fail to init plugin [{id}]: {err}", id = id.to_string());
             }
         }
@@ -208,7 +300,7 @@ impl RunningSgGateway {
         global_store.remove(gateway_name.as_ref())
     }
 
-    pub fn global_update(gateway_name: impl AsRef<str>, http_routes: BTreeMap<String, crate::SgHttpRoute>) -> Result<(), BoxError> {
+    pub fn global_update(gateway_name: impl AsRef<str>, http_routes: BTreeMap<String, SgRoute>) -> Result<(), BoxError> {
         let gateway_name = gateway_name.as_ref();
         let service = create_router_service(gateway_name.to_string().into(), http_routes)?;
         let reloader = {
@@ -233,11 +325,20 @@ impl RunningSgGateway {
         {
             if let Some(url) = &config_item.gateway.parameters.redis_url {
                 let url: Arc<str> = url.clone().into();
+                let parameters = &config_item.gateway.parameters;
+                let defaults = spacegate_ext_redis::RedisPoolConfig::default();
+                let pool_config = spacegate_ext_redis::RedisPoolConfig {
+                    max_size: parameters.redis_pool_max_size.unwrap_or(defaults.max_size),
+                    wait_timeout: Duration::from_millis(parameters.redis_pool_wait_timeout_ms.unwrap_or(defaults.wait_timeout.as_millis() as u64)),
+                    create_timeout: Duration::from_millis(parameters.redis_pool_create_timeout_ms.unwrap_or(defaults.create_timeout.as_millis() as u64)),
+                    recycle_timeout: Duration::from_millis(parameters.redis_pool_recycle_timeout_ms.unwrap_or(defaults.recycle_timeout.as_millis() as u64)),
+                };
                 // builder_ext.insert(crate::extension::redis_url::RedisUrl(url.clone()));
                 // builder_ext.insert(spacegate_kernel::extension::GatewayName(config.gateway.name.clone().into()));
                 // Initialize cache instances
                 tracing::trace!("Initialize cache client...url:{url}");
-                spacegate_ext_redis::RedisClientRepo::global().add(&config_item.gateway.name, url.as_ref());
+                let client = spacegate_ext_redis::RedisClient::new_with_pool_config(url.as_ref(), pool_config)?;
+                spacegate_ext_redis::RedisClientRepo::global().add(&config_item.gateway.name, client);
             }
         }
         tracing::info!("[SG.Server] start gateway");
@@ -354,5 +455,99 @@ impl RunningSgGateway {
             }
         };
         tracing::info!("[SG.Server] Gateway shutdown");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spacegate_config::{PluginBinding, PluginInstanceName, SgBackendRef, SgMcpLegacySse};
+
+    fn backend() -> SgBackendRef {
+        SgBackendRef {
+            host: BackendHost::Host { host: "127.0.0.1".to_string() },
+            port: Some(9001),
+            ..Default::default()
+        }
+    }
+
+    fn match_path_method(route_match: &SgHttpRouteMatch) -> (&str, &str) {
+        let path = match route_match.path.as_ref().expect("path match") {
+            SgHttpPathMatch::Exact { value, .. } => value.as_str(),
+            _ => panic!("MCP route should compile to exact path match"),
+        };
+        let method = route_match.method.as_ref().expect("method match")[0].0.as_str();
+        (path, method)
+    }
+
+    /// Verifies that MCP route compilation retains plugin identities and their configured priorities.
+    #[test]
+    fn mcp_route_preserves_plugin_bindings_and_priority() {
+        let plugins = vec![
+            PluginBinding::new("native", PluginInstanceName::named("auth"), 100),
+            PluginBinding::new("wasm", PluginInstanceName::named("hai-filter"), 20),
+        ];
+        let (route, _transport) = compile_mcp_route_to_http_route(SgMcpRoute {
+            kind: spacegate_config::SgRouteKind::McpRoute,
+            route_name: "mcp".to_string(),
+            hostnames: None,
+            transport: SgMcpTransport::StreamableHttp,
+            path: "/mcp".to_string(),
+            legacy_sse: None,
+            backends: vec![backend()],
+            plugins: plugins.clone(),
+            timeout_mode: TimeoutMode::Disabled,
+            session_affinity: McpSessionAffinity::McpSession,
+        });
+
+        assert_eq!(route.plugins, plugins);
+    }
+
+    #[test]
+    fn streamable_http_mcp_route_compiles_to_get_and_post_with_mcp_defaults() {
+        let (route, transport) = compile_mcp_route_to_http_route(SgMcpRoute {
+            kind: spacegate_config::SgRouteKind::McpRoute,
+            route_name: "mcp".to_string(),
+            hostnames: None,
+            transport: SgMcpTransport::StreamableHttp,
+            path: "/mcp".to_string(),
+            legacy_sse: None,
+            backends: vec![backend()],
+            plugins: Vec::new(),
+            timeout_mode: TimeoutMode::Disabled,
+            session_affinity: McpSessionAffinity::McpSession,
+        });
+
+        assert_eq!(transport.as_deref(), Some("streamable_http"));
+        let rule = route.rules.first().expect("compiled rule");
+        let matches = rule.matches.as_ref().expect("compiled matches");
+        assert_eq!(matches.iter().map(match_path_method).collect::<Vec<_>>(), vec![("/mcp", "GET"), ("/mcp", "POST"), ("/mcp", "DELETE")]);
+        assert_eq!(rule.timeout_mode, Some(TimeoutMode::Disabled));
+        assert_eq!(rule.backends[0].timeout_mode, Some(TimeoutMode::Disabled));
+        assert_eq!(rule.balance_policy, Some(SgBalancePolicy::McpSession));
+    }
+
+    #[test]
+    fn legacy_sse_mcp_route_compiles_to_sse_get_and_message_post() {
+        let (route, transport) = compile_mcp_route_to_http_route(SgMcpRoute {
+            kind: spacegate_config::SgRouteKind::McpRoute,
+            route_name: "mcp-sse".to_string(),
+            hostnames: None,
+            transport: SgMcpTransport::LegacySse,
+            path: "/ignored".to_string(),
+            legacy_sse: Some(SgMcpLegacySse {
+                sse_path: "/events".to_string(),
+                message_path: "/messages".to_string(),
+            }),
+            backends: vec![backend()],
+            plugins: Vec::new(),
+            timeout_mode: TimeoutMode::Disabled,
+            session_affinity: McpSessionAffinity::McpSession,
+        });
+
+        assert_eq!(transport.as_deref(), Some("legacy_sse"));
+        let rule = route.rules.first().expect("compiled rule");
+        let matches = rule.matches.as_ref().expect("compiled matches");
+        assert_eq!(matches.iter().map(match_path_method).collect::<Vec<_>>(), vec![("/events", "GET"), ("/messages", "POST")]);
     }
 }

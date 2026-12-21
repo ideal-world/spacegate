@@ -1,8 +1,4 @@
-use std::{
-    collections::{HashMap, HashSet},
-    hash::{Hash, Hasher},
-    task::ready,
-};
+use std::{collections::HashMap, task::ready};
 
 use futures_util::{pin_mut, TryStreamExt};
 use k8s_gateway_api::{Gateway, HttpRoute};
@@ -13,9 +9,9 @@ use kube::{
     Api, Resource, ResourceExt,
 };
 use spacegate_model::{
-    constants,
     ext::k8s::crd::{
         http_spaceroute::HttpSpaceroute,
+        mcp_route::McpRoute,
         sg_filter::{K8sSgFilterSpecTargetRef, SgFilter},
         wasm_plugin::{HigressWasmPluginStatus, WasmPlugin},
     },
@@ -31,12 +27,31 @@ use crate::service::{
     ConfigEventType, ConfigType, CreateListener, Listen, ListenEvent, Retrieve as _,
 };
 
-use super::K8s;
+use super::{gateway_uses_class, K8s};
 
 pub struct K8sListener {
     rx: tokio::sync::mpsc::UnboundedReceiver<(ConfigType, ConfigEventType)>,
 }
 impl K8sListener {}
+
+/// Returns bindings whose target must be reloaded after an SgFilter update.
+///
+/// Target identity intentionally excludes priority so add/remove operations can find the
+/// same binding. A priority change nevertheless changes the mounted plugin order and must
+/// reload the target using the current binding value.
+fn target_refs_requiring_reload(old: &[K8sSgFilterSpecTargetRef], current: &[K8sSgFilterSpecTargetRef]) -> Vec<K8sSgFilterSpecTargetRef> {
+    let mut changed = current
+        .iter()
+        .filter(|current_ref| match old.iter().find(|old_ref| *old_ref == *current_ref) {
+            Some(old_ref) => old_ref.priority != current_ref.priority,
+            None => true,
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+
+    changed.extend(old.iter().filter(|old_ref| current.iter().all(|current_ref| current_ref != *old_ref)).cloned());
+    changed
+}
 
 impl K8s {
     async fn reconcile_wasm_plugin_status(api: &Api<WasmPlugin>, secret_api: &Api<Secret>, plugin: &WasmPlugin) {
@@ -140,6 +155,53 @@ impl K8s {
             }
         }
     }
+
+    async fn process_mcp_route_event(
+        move_evt_tx: &tokio::sync::mpsc::UnboundedSender<(ConfigType, ConfigEventType)>,
+        move_mcp_route_names: &[String],
+        move_namespace: &str,
+        mcp_route_event: watcher::Event<McpRoute>,
+        uid_version_map: &mut HashMap<Option<String>, ObjectMeta>,
+    ) {
+        let apply_event = |mcp_route: McpRoute, uid_version_map: &mut HashMap<_, _>| {
+            if move_mcp_route_names.contains(&mcp_route.name_any()) && uid_version_map.get(&mcp_route.uid()).is_none() {
+                uid_version_map.insert(mcp_route.uid(), mcp_route.meta().clone());
+                return;
+            }
+            if uid_version_map.get(&mcp_route.uid()) == Some(mcp_route.meta()) {
+                return;
+            }
+            move_evt_tx
+                .send((
+                    ConfigType::Route {
+                        name: mcp_route.name_any(),
+                        gateway_name: mcp_route.get_gateway_name(move_namespace),
+                    },
+                    ConfigEventType::Delete,
+                ))
+                .expect("send event error");
+        };
+        match mcp_route_event {
+            watcher::Event::Applied(mcp_route) => apply_event(mcp_route, uid_version_map),
+            watcher::Event::Deleted(mcp_route) => {
+                uid_version_map.remove(&mcp_route.uid());
+                move_evt_tx
+                    .send((
+                        ConfigType::Route {
+                            name: mcp_route.name_any(),
+                            gateway_name: mcp_route.get_gateway_name(move_namespace),
+                        },
+                        ConfigEventType::Delete,
+                    ))
+                    .expect("send event error");
+            }
+            watcher::Event::Restarted(mcp_routes) => {
+                for mcp_route in mcp_routes {
+                    apply_event(mcp_route, uid_version_map);
+                }
+            }
+        }
+    }
 }
 
 impl CreateListener for K8s {
@@ -148,18 +210,19 @@ impl CreateListener for K8s {
     async fn create_listener(&self) -> BoxResult<(Config, Self::Listener)> {
         let (evt_tx, evt_rx) = tokio::sync::mpsc::unbounded_channel();
 
-        // self.reject_gateway_class(constants::GATEWAY_CLASS_NAME).await?;
         let config = self.retrieve_config().await?;
-        // self.accept_gateway_class(constants::GATEWAY_CLASS_NAME).await?;
+        self.accept_gateway_class(self.gateway_class_name.as_ref()).await?;
 
         let gateway_api: Api<Gateway> = self.get_namespace_api();
         let http_route_api: Api<HttpRoute> = self.get_namespace_api();
         let http_spaceroute_api: Api<HttpSpaceroute> = self.get_namespace_api();
+        let mcp_route_api: Api<McpRoute> = self.get_namespace_api();
         let sg_filter_api: Api<SgFilter> = self.get_namespace_api();
         let wasm_plugin_api: Api<WasmPlugin> = self.get_namespace_api();
         let secret_api: Api<Secret> = self.get_namespace_api();
 
         let move_gateway_names = config.gateways.clone().into_values().map(|item| item.gateway.name).collect::<Vec<_>>();
+        let move_gateway_class_name = self.gateway_class_name.clone();
         let move_evt_tx = evt_tx.clone();
         #[cfg(unix)]
         {
@@ -178,6 +241,9 @@ impl CreateListener for K8s {
             let mut gateway_uid_version_map = HashMap::new();
 
             let apply_event = |gateway: Gateway, mut gateway_uid_version_map: HashMap<_, _>| -> HashMap<_, _> {
+                if !gateway_uses_class(&gateway, &move_gateway_class_name) {
+                    return gateway_uid_version_map;
+                }
                 if move_gateway_names.contains(&gateway.name_any()) && !gateway_uid_version_map.contains_key(&gateway.uid()) {
                     // ignore existing obj
                     gateway_uid_version_map.insert(gateway.uid(), gateway.meta().clone());
@@ -185,9 +251,6 @@ impl CreateListener for K8s {
                 }
                 if gateway_uid_version_map.get(&gateway.uid()).map(|gateway_meta| &gateway_meta.resource_version) == Some(&gateway.resource_version()) {
                     // ignore same version obj
-                    return gateway_uid_version_map;
-                }
-                if gateway.spec.gateway_class_name != constants::GATEWAY_CLASS_NAME {
                     return gateway_uid_version_map;
                 }
                 gateway_uid_version_map.insert(gateway.uid(), gateway.meta().clone());
@@ -206,6 +269,9 @@ impl CreateListener for K8s {
                         gateway_uid_version_map = apply_event(gateway, gateway_uid_version_map);
                     }
                     watcher::Event::Deleted(gateway) => {
+                        if !gateway_uses_class(&gateway, &move_gateway_class_name) {
+                            continue;
+                        }
                         gateway_uid_version_map.remove(&gateway.uid());
                         move_evt_tx.send((ConfigType::Gateway { name: gateway.name_any() }, ConfigEventType::Delete)).expect("send event error");
                     }
@@ -269,17 +335,37 @@ impl CreateListener for K8s {
             }
         });
 
+        let move_mcp_route_names = config.gateways.clone().into_values().flat_map(|item| item.routes.keys().cloned().collect::<Vec<_>>()).collect::<Vec<_>>();
+        let move_evt_tx = evt_tx.clone();
+        let move_namespace = self.namespace.to_string();
+        let move_mcp_route_api = mcp_route_api.clone();
+        tokio::task::spawn(async move {
+            let mut uid_version_map = HashMap::new();
+            let ew = watcher::watcher(move_mcp_route_api, watcher::Config::default());
+            pin_mut!(ew);
+            while let Some(mcp_route_event) = ew.try_next().await.unwrap_or_default() {
+                Self::process_mcp_route_event(&move_evt_tx, &move_mcp_route_names, &move_namespace, mcp_route_event, &mut uid_version_map).await
+            }
+        });
+
         let move_filter_codes_names = config
             .gateways
             .clone()
             .into_values()
             .flat_map(|item| {
                 let mut plugin_ids = item.gateway.plugins.clone();
-                let route_plugin_ids = item.routes.values().flat_map(|route| route.plugins.clone()).collect::<Vec<_>>();
+                let route_plugin_ids = item
+                    .routes
+                    .values()
+                    .flat_map(|route| match route {
+                        spacegate_model::SgRoute::Http(route) => route.plugins.clone(),
+                        spacegate_model::SgRoute::Mcp(route) => route.plugins.clone(),
+                    })
+                    .collect::<Vec<_>>();
                 plugin_ids.extend(route_plugin_ids);
                 plugin_ids
             })
-            .map(|f| (f.code, f.name))
+            .map(|binding| (binding.id.code, binding.id.name))
             .collect::<Vec<_>>();
         let move_evt_tx = evt_tx.clone();
         let move_namespace = self.namespace.to_string();
@@ -287,7 +373,6 @@ impl CreateListener for K8s {
         //watch sgfilter
         tokio::task::spawn(async move {
             let mut uid_version_map = HashMap::new();
-            let mut target_digest_map: HashMap<String, u64> = HashMap::new();
             let mut target_ref_map: HashMap<String, Vec<K8sSgFilterSpecTargetRef>> = HashMap::new();
             let ew = watcher::watcher(sg_filter_api, watcher::Config::default()).touched_objects();
             pin_mut!(ew);
@@ -310,33 +395,18 @@ impl CreateListener for K8s {
                     }
                 }
 
-                let digest = {
-                    let mut hasher = std::hash::DefaultHasher::new();
-                    filter.spec.target_refs.hash(&mut hasher);
-                    hasher.finish()
-                };
-                debug!("filter {} - new digest: {}, old digest: {:?}", name_any, digest, target_digest_map.get(&name_any));
-                match target_digest_map.get(&name_any) {
-                    Some(d) if *d == digest => continue,
-                    _ => {
-                        if filter.spec.target_refs.is_empty() && !target_ref_map.contains_key(&name_any) {
-                            debug!("skip empty target_refs for filter {}", name_any);
-                            continue;
-                        }
-                        target_digest_map.insert(name_any.clone(), digest);
-                    }
+                let old_target_refs = target_ref_map.get(&name_any).map(Vec::as_slice).unwrap_or_default();
+                let updated_vec = target_refs_requiring_reload(old_target_refs, &filter.spec.target_refs);
+
+                if updated_vec.is_empty() {
+                    debug!("filter {} has no target_refs changes", name_any);
+                    continue;
                 }
 
-                let update_set: HashSet<_> = filter.spec.target_refs.iter().collect();
-                let old_set: HashSet<_> = target_ref_map.get(&name_any).map(|old| old.iter().collect()).unwrap_or_default();
-
-                let add_vec: Vec<_> = update_set.difference(&old_set).collect();
-                let mut delete_vec: Vec<_> = old_set.difference(&update_set).collect();
-
-                let mut updated_vec = add_vec;
-                updated_vec.append(&mut delete_vec);
-
-                debug!("target_refs changes - update_set: {:?}, old_set: {:?}, updated_vec: {:?}", update_set, old_set, updated_vec);
+                debug!(
+                    "target_refs changes - current: {:?}, old: {:?}, updated: {:?}",
+                    filter.spec.target_refs, old_target_refs, updated_vec
+                );
                 for target_ref in updated_vec {
                     match target_ref.kind.as_str() {
                         "Gateway" => {
@@ -454,5 +524,25 @@ impl<K, T, F> EnumMap<K, T, F> for watcher::Event<K> {
             watcher::Event::Deleted(k) => watcher::Event::Deleted(f(k)),
             watcher::Event::Restarted(k) => watcher::Event::Restarted(k.into_iter().map(f).collect()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use spacegate_model::ext::k8s::crd::sg_filter::K8sSgFilterSpecTargetRef;
+
+    use super::target_refs_requiring_reload;
+
+    #[test]
+    fn priority_change_requires_target_reload() {
+        let old = vec![K8sSgFilterSpecTargetRef {
+            kind: "HTTPSpaceroute".to_string(),
+            name: "demo-route".to_string(),
+            namespace: Some("ai-hai".to_string()),
+            priority: 0,
+        }];
+        let updated = vec![K8sSgFilterSpecTargetRef { priority: 100, ..old[0].clone() }];
+
+        assert_eq!(target_refs_requiring_reload(&old, &updated), updated);
     }
 }

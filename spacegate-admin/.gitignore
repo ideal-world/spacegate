@@ -1,0 +1,50 @@
+# 构建产物目录
+node_modules
+build
+dist
+.turbo
+android
+ios
+**/src/lib/paraglide
+**/src-tauri/gen/
+**/src-tauri/target/
+**/hash-core/target/
+
+# 日志测试目录
+*.log
+test-results/
+playwright-report/
+
+
+# 系统文件
+.DS_Store
+
+# 本地数据目录
+**/data/
+
+# 构建与部署产物（镜像 / Compose tar / 私有运行配置）
+.hai/
+*.tar
+
+# 本机环境配置；只跟踪不含真实凭据的示例文件。
+.env
+.env.*
+!.env.example
+.env.local
+.env.*.local
+deploy/spacegate-admin.env
+# K8s 按环境填写后的私有副本；只提交 *.env.example 模板。
+deploy/k8s/*.env
+
+# 构建器生成的安装输入快照
+!**/images/dependencies/
+**/images/dependencies/*
+!**/images/dependencies/.gitkeep
+
+# 项目本地缓存
+**/.pnpm-store/
+**/.cache/
+
+# Rust 管理服务本地编译产物
+/target/
+!/Cargo.lock

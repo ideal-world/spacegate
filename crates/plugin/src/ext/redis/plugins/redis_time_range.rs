@@ -19,9 +19,23 @@ use super::redis_format_key;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(example = "redis_time_range_schema_example", title = "Redis时间范围插件配置"))]
 pub struct RedisTimeRangeConfig {
+    #[cfg_attr(feature = "schema", schemars(title = "实例ID"))]
     pub id: Option<String>,
+    #[serde(default = "default_header")]
+    #[cfg_attr(feature = "schema", schemars(default = "default_header", title = "身份标识头部"))]
     pub header: String,
+}
+
+/// Provides a complete Redis time-range configuration for the generated plugin example.
+#[cfg(feature = "schema")]
+fn redis_time_range_schema_example() -> serde_json::Value {
+    serde_json::json!({"id": "demo-time-range", "header": "authorization"})
+}
+
+fn default_header() -> String {
+    "authorization".to_string()
 }
 
 pub struct RedisTimeRangePlugin {
@@ -73,7 +87,8 @@ impl Plugin for RedisTimeRangePlugin {
         let Some(key) = redis_format_key(&req, matched, &self.header) else {
             return Ok(PluginError::status::<Self, { code::UNAUTHORIZED }>(format!("missing header {}", self.header.as_str())).into());
         };
-        let pass: bool = redis_call(client.get_conn().await, format!("{}:{}", self.prefix, key)).await?;
+        let conn = client.get_conn().await?;
+        let pass: bool = redis_call(conn, format!("{}:{}", self.prefix, key)).await?;
         if !pass {
             return Ok(PluginError::status::<RedisTimeRangePlugin, { code::FORBIDDEN }>("request cumulative count reached the limit").into());
         }
@@ -123,7 +138,7 @@ mod test {
         .expect("invalid config");
         global_repo().add(GW_NAME, url.as_str());
         let client = global_repo().get(GW_NAME).expect("missing client");
-        let mut conn = client.get_conn().await;
+        let mut conn = client.get_conn().await.expect("Redis connection");
         let current_year = chrono::Utc::now().year();
         let next_year = current_year + 1;
         let next_next_year = next_year + 1;

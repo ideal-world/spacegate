@@ -1,7 +1,7 @@
 use std::{cmp::Ordering, collections::BTreeMap};
 
 use gateway::SgBackendProtocol;
-use http_route::SgHttpRoute;
+use http_route::{SgHttpRoute, SgMcpRoute, SgRoute};
 use k8s_gateway_api::{
     BackendObjectReference, CommonRouteSpec, HttpHeader, HttpHeaderMatch, HttpPathMatch, HttpPathModifier, HttpQueryParamMatch, HttpRequestHeaderFilter, HttpRouteFilter,
     HttpRouteMatch, HttpUrlRewriteFilter, ParentReference, RouteParentStatus, RouteStatus,
@@ -10,10 +10,14 @@ use kube::{api::ObjectMeta, ResourceExt};
 use spacegate_model::{
     constants::GATEWAY_CONTROLLER_NAME,
     ext::k8s::{
-        crd::{http_spaceroute::HttpSpacerouteStatus, sg_filter::K8sSgFilterSpecTargetRef},
+        crd::{
+            http_spaceroute::HttpSpacerouteStatus,
+            mcp_route::{McpRoute, McpRouteSpec, McpRouteStatus},
+            sg_filter::K8sSgFilterSpecTargetRef,
+        },
         helper_struct::{BackendObjectRefKind, SgTargetKind},
     },
-    PluginInstanceId,
+    PluginBinding, PluginInstanceId,
 };
 
 use crate::{
@@ -25,11 +29,11 @@ use crate::{
 use super::{filter_k8s_conv::PluginIdConv as _, ToTarget};
 pub(crate) trait SgHttpRouteConv {
     /// Convert to HttpSpaceroute and SgSingeFilter
-    fn to_kube_httproute(self, gateway_name: &str, name: &str, gateway_namespace: &str) -> (HttpSpaceroute, Vec<PluginInstanceId>);
+    fn to_kube_httproute(self, gateway_name: &str, name: &str, gateway_namespace: &str) -> (HttpSpaceroute, Vec<PluginBinding>);
 }
 
 impl SgHttpRouteConv for SgHttpRoute {
-    fn to_kube_httproute(self, gateway_name: &str, name: &str, gateway_namespace: &str) -> (HttpSpaceroute, Vec<PluginInstanceId>) {
+    fn to_kube_httproute(self, gateway_name: &str, name: &str, gateway_namespace: &str) -> (HttpSpaceroute, Vec<PluginBinding>) {
         let gateway_ref = ParentReference {
             group: None,
             kind: Some(SgTargetKind::Gateway.into()),
@@ -69,6 +73,91 @@ impl SgHttpRouteConv for SgHttpRoute {
     }
 }
 
+pub(crate) enum KubeRoute {
+    Http(HttpSpaceroute, Vec<PluginBinding>),
+    Mcp(McpRoute, Vec<PluginBinding>),
+}
+
+impl KubeRoute {
+    pub(crate) fn plugin_bindings(&self) -> &[PluginBinding] {
+        match self {
+            KubeRoute::Http(_, plugin_ids) | KubeRoute::Mcp(_, plugin_ids) => plugin_ids,
+        }
+    }
+
+    pub(crate) fn into_plugin_bindings(self) -> Vec<PluginBinding> {
+        match self {
+            KubeRoute::Http(_, plugin_ids) | KubeRoute::Mcp(_, plugin_ids) => plugin_ids,
+        }
+    }
+
+    pub(crate) fn to_target_ref(&self) -> K8sSgFilterSpecTargetRef {
+        match self {
+            KubeRoute::Http(route, _) => route.to_target_ref(),
+            KubeRoute::Mcp(route, _) => route.to_target_ref(),
+        }
+    }
+}
+
+pub(crate) trait SgRouteK8sConv {
+    fn to_kube_route(self, gateway_name: &str, name: &str, gateway_namespace: &str) -> KubeRoute;
+}
+
+impl SgRouteK8sConv for SgRoute {
+    fn to_kube_route(self, gateway_name: &str, name: &str, gateway_namespace: &str) -> KubeRoute {
+        match self {
+            SgRoute::Http(route) => {
+                let (route, plugin_ids) = route.to_kube_httproute(gateway_name, name, gateway_namespace);
+                KubeRoute::Http(route, plugin_ids)
+            }
+            SgRoute::Mcp(route) => {
+                let (route, plugin_ids) = mcp_route_to_kube_mcp_route(route, gateway_name, name, gateway_namespace);
+                KubeRoute::Mcp(route, plugin_ids)
+            }
+        }
+    }
+}
+
+fn mcp_route_to_kube_mcp_route(route: SgMcpRoute, gateway_name: &str, name: &str, gateway_namespace: &str) -> (McpRoute, Vec<PluginBinding>) {
+    let gateway_ref = ParentReference {
+        group: None,
+        kind: Some(SgTargetKind::Gateway.into()),
+        namespace: Some(gateway_namespace.to_string()),
+        name: gateway_name.to_string(),
+        section_name: None,
+        port: None,
+    };
+    let mcp_route = McpRoute {
+        metadata: ObjectMeta {
+            name: Some(name.to_string()),
+            namespace: Some(gateway_namespace.to_string()),
+            ..Default::default()
+        },
+        spec: McpRouteSpec {
+            inner: CommonRouteSpec {
+                parent_refs: Some(vec![gateway_ref.clone()]),
+            },
+            hostnames: route.hostnames,
+            transport: route.transport,
+            path: route.path,
+            legacy_sse: route.legacy_sse,
+            backend_refs: route.backends.into_iter().map(|backend| backend.into_kube_httproute()).collect(),
+            timeout_mode: route.timeout_mode,
+            session_affinity: route.session_affinity,
+        },
+        status: Some(McpRouteStatus {
+            inner: RouteStatus {
+                parents: vec![RouteParentStatus {
+                    parent_ref: gateway_ref,
+                    controller_name: GATEWAY_CONTROLLER_NAME.to_string(),
+                    conditions: Vec::new(),
+                }],
+            },
+        }),
+    };
+    (mcp_route, route.plugins)
+}
+
 pub(crate) trait SgHttpRouteRuleConv {
     /// # to_kube_httproute
     /// `SgHttpRouteRule` to `HttpRouteRule`, include `HttpRouteFilter` and  excluding `SgFilter`.
@@ -78,6 +167,8 @@ pub(crate) trait SgHttpRouteRuleConv {
 
 impl SgHttpRouteRuleConv for SgHttpRouteRule {
     fn into_kube_httproute(self) -> HttpRouteRule {
+        let mut plugin_bindings = self.plugins;
+        plugin_bindings.sort_by(|left, right| right.priority.cmp(&left.priority));
         let (matches, mut plugins): (Option<Vec<HttpRouteMatch>>, Vec<HttpRouteFilter>) = self
             .matches
             .map(|m_vec| {
@@ -85,12 +176,13 @@ impl SgHttpRouteRuleConv for SgHttpRouteRule {
                 (Some(matches.into_iter().flatten().collect()), plugins.into_iter().flatten().collect())
             })
             .unwrap_or_default();
-        plugins.append(&mut self.plugins.into_iter().filter_map(|p| p.to_http_route_filter()).collect::<Vec<_>>());
+        plugins.append(&mut plugin_bindings.into_iter().filter_map(|binding| binding.id.to_http_route_filter()).collect::<Vec<_>>());
         HttpRouteRule {
             matches,
             filters: Some(plugins),
             backend_refs: Some(self.backends.into_iter().map(|b| b.into_kube_httproute()).collect::<Vec<_>>()),
             timeout_ms: self.timeout_ms,
+            timeout_mode: self.timeout_mode,
         }
     }
 
@@ -147,13 +239,20 @@ impl SgHttpRouteRuleConv for SgHttpRouteRule {
         };
         Ok(SgHttpRouteRule {
             matches,
-            plugins: ext_plugins.into_iter().filter_map(PluginInstanceId::from_http_route_filter).collect(),
+            plugins: ext_plugins
+                .into_iter()
+                .filter_map(PluginInstanceId::from_http_route_filter)
+                .enumerate()
+                .map(|(index, id)| PluginBinding::from(id).with_priority(1000 - index as i32 * 100))
+                .collect(),
             backends: rule
                 .backend_refs
                 .map(|b_vec| b_vec.into_iter().filter_map(|b| SgBackendRef::from_kube_httproute(b).transpose()).collect::<BoxResult<Vec<_>>>())
                 .transpose()?
                 .unwrap_or_default(),
             timeout_ms: rule.timeout_ms,
+            timeout_mode: rule.timeout_mode,
+            balance_policy: None,
         })
     }
 }
@@ -282,7 +381,7 @@ impl SgHttpPathMatchConv for SgHttpPathMatch {
         match self {
             SgHttpPathMatch::Exact { value, replace } => (
                 HttpPathMatch::Exact { value },
-                replace.map(|r| HttpRouteFilter::URLRewrite {
+                replace.filter(|r| !r.trim().is_empty()).map(|r| HttpRouteFilter::URLRewrite {
                     url_rewrite: HttpUrlRewriteFilter {
                         hostname: None,
                         path: Some(HttpPathModifier::ReplaceFullPath { replace_full_path: r }),
@@ -291,7 +390,7 @@ impl SgHttpPathMatchConv for SgHttpPathMatch {
             ),
             SgHttpPathMatch::Prefix { value, replace } => (
                 HttpPathMatch::PathPrefix { value },
-                replace.map(|r| HttpRouteFilter::URLRewrite {
+                replace.filter(|r| !r.trim().is_empty()).map(|r| HttpRouteFilter::URLRewrite {
                     url_rewrite: HttpUrlRewriteFilter {
                         hostname: None,
                         path: Some(HttpPathModifier::ReplacePrefixMatch { replace_prefix_match: r }),
@@ -300,7 +399,7 @@ impl SgHttpPathMatchConv for SgHttpPathMatch {
             ),
             SgHttpPathMatch::RegExp { value, replace } => (
                 HttpPathMatch::RegularExpression { value },
-                replace.map(|r| HttpRouteFilter::URLRewrite {
+                replace.filter(|r| !r.trim().is_empty()).map(|r| HttpRouteFilter::URLRewrite {
                     url_rewrite: HttpUrlRewriteFilter {
                         hostname: None,
                         path: Some(HttpPathModifier::ReplaceFullPath { replace_full_path: r }),
@@ -377,6 +476,29 @@ impl SgHttpQueryMatchConv for SgHttpQueryMatch {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::SgHttpRouteMatchConv;
+    use spacegate_model::{SgHttpPathMatch, SgHttpRouteMatch};
+
+    #[test]
+    fn empty_path_replace_does_not_create_a_url_rewrite_filter() {
+        let route_match = SgHttpRouteMatch {
+            path: Some(SgHttpPathMatch::Prefix {
+                value: "/api".to_string(),
+                replace: Some(String::new()),
+            }),
+            header: None,
+            query: None,
+            method: None,
+        };
+
+        let (_, filters) = route_match.into_kube_httproute();
+
+        assert!(filters.is_empty());
+    }
+}
+
 pub(crate) trait SgBackendRefConv {
     fn into_kube_httproute(self) -> HttpBackendRef;
     fn from_kube_httproute(http_backend: HttpBackendRef) -> BoxResult<Option<SgBackendRef>>;
@@ -384,6 +506,8 @@ pub(crate) trait SgBackendRefConv {
 
 impl SgBackendRefConv for SgBackendRef {
     fn into_kube_httproute(self) -> HttpBackendRef {
+        let mut plugin_bindings = self.plugins;
+        plugin_bindings.sort_by(|left, right| right.priority.cmp(&left.priority));
         let backend_inner_ref = match self.host {
             BackendHost::Host { host } => {
                 let kind = match self.protocol {
@@ -417,10 +541,11 @@ impl SgBackendRefConv for SgBackendRef {
             backend_ref: Some(BackendRef {
                 weight: self.weight,
                 timeout_ms: self.timeout_ms,
+                timeout_mode: self.timeout_mode,
                 inner: backend_inner_ref,
                 downgrade_http2: self.downgrade_http2,
             }),
-            filters: Some(self.plugins.into_iter().filter_map(|f| f.to_http_route_filter()).collect()),
+            filters: Some(plugin_bindings.into_iter().filter_map(|binding| binding.id.to_http_route_filter()).collect()),
         }
     }
 
@@ -456,9 +581,15 @@ impl SgBackendRefConv for SgBackendRef {
                     host: backend_host,
                     port: backend.inner.port,
                     timeout_ms: backend.timeout_ms,
+                    timeout_mode: backend.timeout_mode,
                     protocol,
                     weight: backend.weight,
-                    plugins: ext_plugins.into_iter().filter_map(PluginInstanceId::from_http_route_filter).collect(),
+                    plugins: ext_plugins
+                        .into_iter()
+                        .filter_map(PluginInstanceId::from_http_route_filter)
+                        .enumerate()
+                        .map(|(index, id)| PluginBinding::from(id).with_priority(1000 - index as i32 * 100))
+                        .collect(),
                     downgrade_http2: backend.downgrade_http2,
                 })
             })
@@ -472,6 +603,18 @@ impl ToTarget for HttpSpaceroute {
             kind: SgTargetKind::Httpspaceroute.into(),
             name: self.name_any(),
             namespace: self.namespace(),
+            priority: 0,
+        }
+    }
+}
+
+impl ToTarget for McpRoute {
+    fn to_target_ref(&self) -> K8sSgFilterSpecTargetRef {
+        K8sSgFilterSpecTargetRef {
+            kind: SgTargetKind::McpRoute.into(),
+            name: self.name_any(),
+            namespace: self.namespace(),
+            priority: 0,
         }
     }
 }
