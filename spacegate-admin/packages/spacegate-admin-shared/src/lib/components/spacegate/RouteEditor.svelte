@@ -75,8 +75,10 @@
   let activeTab = $state('basic')
   let expandedRules = $state<string[]>(['0'])
 
-  const isCreate = $derived(originalName === null)
-  const mcp = $derived(isMcpRoute(draft))
+  const isCreate = $derived(copy || !routeName)
+  const loading = $derived(initializing || (open && initializedFor !== routeName))
+  const previewType = $derived(routeName ? routeTypeOf(store.routes.find(item => item.name === routeName)?.route) : 'http')
+  const mcp = $derived(loading && routeName ? previewType === 'mcp' : isMcpRoute(draft))
   const routes = $derived(Array.isArray(draft.rules) ? draft.rules : [])
   const mcpBackends = $derived(Array.isArray(draft.backends) ? draft.backends : [])
   const hostnames = $derived(Array.isArray(draft.hostnames) ? draft.hostnames.filter((item): item is string => typeof item === 'string') : [])
@@ -85,7 +87,7 @@
     items: discoveredBackendHosts.map((host, index) => ({ host, index })).filter(item => discoveredBackendKind(item.host) === kind),
   })).filter(group => group.items.length > 0))
   const routePlugins = $derived(Array.isArray(draft.plugins) ? draft.plugins : [])
-  const routeType = $derived(isCreate ? createType : routeTypeOf(draft))
+  const routeType = $derived(loading && routeName ? previewType : isCreate ? createType : routeTypeOf(draft))
   const relocatingBindings = $derived(copy || (!!originalName && originalName !== readString(draft, 'route_name').trim()))
   const transport = $derived(readString(draft, 'transport') || 'streamable_http')
   const transportOptions = $derived([{ value: 'streamable_http', label: m.route_transport_stream() }, { value: 'legacy_sse', label: m.route_transport_legacy() }])
@@ -645,7 +647,7 @@
   }
 
   async function save() {
-    if (savingDraft || store.saving)
+    if (loading || savingDraft || store.saving)
       return
     if (store.conflict) {
       store.error = m.version_conflict({ version: String(store.conflictServerVersion ?? '?') })
@@ -761,11 +763,9 @@
             <p class="mt-0.5 text-xs text-base-content/50">{mcp ? m.route_mcp_basic_desc() : m.route_basic_desc()}</p>
           </div>
           <FormLayout columns={2}>
-            {#if isCreate}
-              <FormField class="max-w-xs" label={m.route_type()}>
-                <div data-testid="route-type-control"><Select value={routeType} options={[{ value: 'http', label: m.route_type_http() }, { value: 'mcp', label: m.route_type_mcp() }]} onchange={value => switchType(value as RouteType)} /></div>
-              </FormField>
-            {/if}
+            <FormField class="max-w-xs" label={m.route_type()}>
+              <div data-testid="route-type-control"><Select value={routeType} options={[{ value: 'http', label: m.route_type_http() }, { value: 'mcp', label: m.route_type_mcp() }]} disabled={!isCreate || (loading && Boolean(routeName)) || store.saving} onchange={value => switchType(value as RouteType)} /></div>
+            </FormField>
             <FormField class="max-w-2xl" label={m.route_name()} required>
               <Input class="min-w-0" value={readString(draft, 'route_name')} required maxlength={128} oninput={event => setField('route_name', event.currentTarget.value)} data-testid="route-name" />
             </FormField>
@@ -1009,11 +1009,11 @@
 
     <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-base-content/8 pt-3">
       <div>
-        {#if !isCreate && !deleting}<Button variant="ghost" size="sm" class="text-error" disabled={store.saving} onclick={() => { deleting = true }}>{m.delete()}</Button>{/if}
+        {#if !isCreate && !deleting}<Button variant="ghost" size="sm" class="text-error" disabled={loading || store.saving} onclick={() => { deleting = true }}>{m.delete()}</Button>{/if}
       </div>
       <div class="flex gap-2">
         <Button variant="ghost" disabled={store.saving || savingDraft} onclick={requestClose}>{m.cancel()}</Button>
-        <Button variant="primary" disabled={initializing || store.saving || savingDraft} loading={store.saving || savingDraft} onclick={() => void save()} data-testid="route-save">{m.save()}</Button>
+        <Button variant="primary" disabled={loading || store.saving || savingDraft} loading={store.saving || savingDraft} onclick={() => void save()} data-testid="route-save">{m.save()}</Button>
       </div>
     </div>
   </div>

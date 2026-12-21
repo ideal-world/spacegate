@@ -8,3 +8,6 @@ target
 **/.env.*
 **/*.env
 **/node_modules
+# The gateway context does not build either nested project.
+/spacegate-admin
+/hai-model-gateway

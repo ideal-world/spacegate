@@ -183,6 +183,10 @@ onchange(selectBodyMode(value, schema, mode))
           <details class="rounded-lg border border-base-300 p-3"><summary class="cursor-pointer text-xs font-medium">{m.quota_more()}</summary><div class="mt-3"><FormLayout columns={2}>
             <QuotaField spec={value} {schema} path={['queue', 'pools', index, 'default_policy']} options={policies} {disabled} {onchange} {onvaliditychange} />
             {@render field(['queue', 'pools', index, 'qps_limit'])}
+            {@render field(['queue', 'pools', index, 'max_waiters_per_tenant'])}
+            {@render field(['queue', 'pools', index, 'max_concurrent_per_tenant'])}
+            {@render field(['queue', 'pools', index, 'tenant_dimension'])}
+            {@render field(['queue', 'pools', index, 'allow_client_priority'])}
             {@render field(['queue', 'pools', index, 'allow_client_abandon'])}
             {#if modelGrouping}{@render field(['queue', 'pools', index, 'model_aliases'])}{/if}
           </FormLayout></div></details>
