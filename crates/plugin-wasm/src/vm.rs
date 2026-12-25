@@ -132,10 +132,24 @@ impl Vm {
             return Err(WasmHostError::AbiViolation("no memory allocator export (proxy_on_memory_allocate or malloc)".into()));
         }
 
-        // spec §Integration：先 `_initialize`；若不存在尝试 `_start`。
+        // spec §Integration：先 `_initialize`（WASI reactor 场景下若导出 `main` / `__main_void` 则紧接着调用，
+        // 遵循 proxy-wasm-cpp-host 规范以兼容 Rust >= 1.100 + proxy-wasm >= 0.2.7）；若不存在 `_initialize` 再尝试 `_start`。
         if let Ok(init) = instance.get_typed_func::<(), ()>(&mut store, "_initialize") {
             prepare_store_for_guest_call(&mut store)?;
             init.call(&mut store, ()).map_err(|e| WasmHostError::Instantiate(format!("_initialize: {e}")))?;
+            if let Ok(main_fn) = instance.get_typed_func::<(i32, i32), i32>(&mut store, "main") {
+                prepare_store_for_guest_call(&mut store)?;
+                let _ = main_fn.call(&mut store, (0, 0)).map_err(|e| WasmHostError::Instantiate(format!("main: {e}")))?;
+            } else if let Ok(main_fn) = instance.get_typed_func::<(), ()>(&mut store, "main") {
+                prepare_store_for_guest_call(&mut store)?;
+                main_fn.call(&mut store, ()).map_err(|e| WasmHostError::Instantiate(format!("main: {e}")))?;
+            } else if let Ok(main_void) = instance.get_typed_func::<(), i32>(&mut store, "__main_void") {
+                prepare_store_for_guest_call(&mut store)?;
+                let _ = main_void.call(&mut store, ()).map_err(|e| WasmHostError::Instantiate(format!("__main_void: {e}")))?;
+            } else if let Ok(main_void) = instance.get_typed_func::<(), ()>(&mut store, "__main_void") {
+                prepare_store_for_guest_call(&mut store)?;
+                main_void.call(&mut store, ()).map_err(|e| WasmHostError::Instantiate(format!("__main_void: {e}")))?;
+            }
         } else if let Ok(start) = instance.get_typed_func::<(), ()>(&mut store, "_start") {
             prepare_store_for_guest_call(&mut store)?;
             start.call(&mut store, ()).map_err(|e| WasmHostError::Instantiate(format!("_start: {e}")))?;
@@ -854,4 +868,42 @@ pub fn register_wasi_stubs(linker: &mut Linker<HostState>) -> Result<(), wasmtim
     )?;
     linker.func_wrap("wasi_snapshot_preview1", "proc_exit", |_c: wasmtime::Caller<'_, HostState>, _code: i32| {})?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wasi_reactor_invokes_initialize_then_main_before_context_create() {
+        // 模拟 Rust >= 1.100 + proxy-wasm >= 0.2.7 编译出的 WASI reactor：
+        // `_initialize` 仅设标志 1，`main(argc, argv) -> i32` 校验标志 1 并设为 2，
+        // `proxy_on_context_create` 校验标志必须为 2，否则执行 `unreachable` trap。
+        let wat = r#"
+            (module
+              (memory (export "memory") 1)
+              (global $stage (mut i32) (i32.const 0))
+              (func (export "malloc") (param i32) (result i32) (i32.const 1024))
+              (func (export "_initialize")
+                (global.set $stage (i32.const 1)))
+              (func (export "main") (param i32 i32) (result i32)
+                (if (i32.ne (global.get $stage) (i32.const 1)) (then (unreachable)))
+                (global.set $stage (i32.const 2))
+                (i32.const 0))
+              (func (export "proxy_on_context_create") (param i32 i32)
+                (if (i32.ne (global.get $stage) (i32.const 2)) (then (unreachable))))
+              (func (export "proxy_on_configure") (param i32 i32) (result i32) (i32.const 1))
+              (func (export "proxy_on_request_headers") (param i32 i32 i32) (result i32) (i32.const 0))
+              (func (export "proxy_on_response_headers") (param i32 i32 i32) (result i32) (i32.const 0))
+              (func (export "proxy_on_http_call_response") (param i32 i32 i32 i32 i32))
+            )
+        "#;
+        let module = wasmtime::Module::new(shared_engine(), wat).expect("compile wat module");
+        let cfg = Arc::new(WasmPluginShellConfig {
+            url: "file://reactor-main-test".into(),
+            ..Default::default()
+        });
+        let vm = Vm::new(&module, cfg);
+        assert!(vm.is_ok(), "expected reactor _initialize + main(0, 0) to succeed: {:?}", vm.err());
+    }
 }

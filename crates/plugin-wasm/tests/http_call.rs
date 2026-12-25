@@ -11,7 +11,7 @@
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -57,17 +57,22 @@ fn guest_wasm_path() -> PathBuf {
 }
 
 fn ensure_guest_built() -> PathBuf {
-    let wasm = guest_wasm_path();
-    if !wasm.exists() {
-        let status = std::process::Command::new(env!("CARGO"))
-            .args(["build", "--release", "--target", "wasm32-wasip1", "--manifest-path"])
-            .arg(guest_manifest_path())
-            .status()
-            .expect("cargo build: spawn");
-        assert!(status.success(), "sdk_examples_guest build failed");
-        assert!(wasm.exists(), "wasm still missing after build: {wasm:?}");
-    }
-    wasm
+    static GUEST_WASM: OnceLock<PathBuf> = OnceLock::new();
+    GUEST_WASM
+        .get_or_init(|| {
+            let wasm = guest_wasm_path();
+            if !wasm.exists() {
+                let status = std::process::Command::new(env!("CARGO"))
+                    .args(["build", "--release", "--target", "wasm32-wasip1", "--manifest-path"])
+                    .arg(guest_manifest_path())
+                    .status()
+                    .expect("cargo build: spawn");
+                assert!(status.success(), "sdk_examples_guest build failed");
+                assert!(wasm.exists(), "wasm still missing after build: {wasm:?}");
+            }
+            wasm
+        })
+        .clone()
 }
 
 fn load_module() -> Arc<Module> {
