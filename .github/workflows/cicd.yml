@@ -23,6 +23,7 @@ jobs:
         with:
           toolchain: stable
           components: rustfmt, clippy
+      - name: Install WASI target
       - uses: davidB/rust-cargo-make@v1
 
       - name: Cache rust
@@ -326,16 +327,18 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Build rust
-        run: cargo build --release -p spacegate --features build-k8s
+        run: |
+          cargo build --release -p spacegate --features build-k8s,wasm,dylib
 
       - name: Copy binary to workspace
-        run: cp ./target/release/spacegate resource/docker/spacegate/
+        run: |
+          cp ./target/release/spacegate resource/docker/spacegate-runtime/
 
       - name: Build and push Docker image to github
         uses: mr-smithers-excellent/docker-build-push@v5
         with:
-          directory: resource/docker/spacegate/
-          dockerfile: resource/docker/spacegate/Dockerfile
+          directory: resource/docker/spacegate-runtime/
+          dockerfile: resource/docker/spacegate-runtime/Dockerfile
           registry: ghcr.io
           image: spacegate
           tags: ${{ github.ref_name }}
@@ -345,8 +348,8 @@ jobs:
       - name: Build and push Docker image to dockerhub
         uses: mr-smithers-excellent/docker-build-push@v5
         with:
-          directory: resource/docker/spacegate/
-          dockerfile: resource/docker/spacegate/Dockerfile
+          directory: resource/docker/spacegate-runtime/
+          dockerfile: resource/docker/spacegate-runtime/Dockerfile
           registry: docker.io
           image: ecfront/spacegate
           tags: ${{ github.ref_name }}
@@ -354,7 +357,7 @@ jobs:
           password: ${{ secrets.DOCKER_PASSWORD }}
 
   push-docker:
-    if: startsWith(github.ref, 'refs/tags/') != true
+    if: ${{ !startsWith(github.ref, 'refs/tags/') && !startsWith(github.ref, 'refs/heads/delivery/') && !startsWith(github.head_ref, 'delivery/') }}
     needs: [check]
     runs-on: ubuntu-latest
     name: Push docker image to registry
@@ -376,16 +379,18 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Build rust
-        run: cargo build --release -p spacegate --features build-k8s
+        run: |
+          cargo build --release -p spacegate --features build-k8s,wasm,dylib
 
       - name: Copy binary to workspace
-        run: cp ./target/release/spacegate resource/docker/spacegate/
+        run: |
+          cp ./target/release/spacegate resource/docker/spacegate-runtime/
 
       - name: Build and push Docker image to dockerhub
         uses: mr-smithers-excellent/docker-build-push@v5
         with:
-          directory: resource/docker/spacegate/
-          dockerfile: resource/docker/spacegate/Dockerfile
+          directory: resource/docker/spacegate-runtime/
+          dockerfile: resource/docker/spacegate-runtime/Dockerfile
           registry: docker.io
           image: ecfront/spacegate
           tags: ${{ github.ref == 'refs/heads/master' && 'latest' || github.ref_name }}
@@ -393,7 +398,7 @@ jobs:
           password: ${{ secrets.DOCKER_PASSWORD }}
 
   release-all:
-    # if: startsWith(github.ref, 'refs/tags/')
+    if: ${{ !startsWith(github.ref, 'refs/heads/delivery/') && !startsWith(github.head_ref, 'delivery/') }}
     needs: [check]
     runs-on: ubuntu-latest
     steps:

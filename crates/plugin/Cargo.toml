@@ -24,7 +24,7 @@ redis = [
   "spacegate-ext-redis",
 ]
 axum = ["spacegate-ext-axum", "spacegate-model/ext-axum"]
-dylib = ["libloading"]
+dylib = ["libloading", "spacegate-plugin-abi"]
 limit = ["cache"]
 header-modifier = []
 inject = []
@@ -34,7 +34,7 @@ rewrite = []
 set-version = []
 set-scheme = []
 maintenance = ["ipnet", "chrono/serde"]
-# decompression = ["tower-http/decompression-full"]
+decompression = ["dep:tower-http", "tower-http/decompression-full"]
 status = ["hyper-util"]
 east-west-traffic-white-list = ["ipnet"]
 full = [
@@ -48,7 +48,7 @@ full = [
   "maintenance",
   "set-version",
   "set-scheme",
-  # "decompression",
+  "decompression",
   "status",
   "east-west-traffic-white-list",
 ]
@@ -56,14 +56,17 @@ schema = ["schemars", "schemars/chrono"]
 
 [dependencies]
 libloading = { version = "0.8", optional = true }
+spacegate-plugin-abi = { path = "../plugin-abi", version = "0.2.0-alpha.4", optional = true }
 spacegate-model = { workspace = true }
 spacegate-kernel = { workspace = true }
 tracing = { workspace = true }
 hyper = { workspace = true }
 http-body-util = { workspace = true }
 tower-layer = { workspace = true }
+tower = { workspace = true, features = ["util"] }
 pin-project-lite = { workspace = true }
 hyper-util = { workspace = true, optional = true }
+tower-http = { workspace = true, optional = true }
 # serde
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
@@ -90,6 +93,7 @@ arc-swap = "1"
 
 [dev-dependencies]
 tracing-subscriber = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "io-util"] }
 async-compression = { version = "0.4", features = [
   "tokio",
   "gzip",
@@ -110,3 +114,8 @@ required-features = ["schema", "cache"]
 name = "test_hot_update"
 path = "tests/test_hot_update.rs"
 required-features = ["maintenance"]
+
+[[test]]
+name = "test_dynamic_abi"
+path = "tests/test_dynamic_abi.rs"
+required-features = ["dylib", "schema"]

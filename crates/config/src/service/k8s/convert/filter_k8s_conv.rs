@@ -144,7 +144,7 @@ mod tests {
 
     #[test]
     fn plugin_display_name_round_trips_through_sg_filter_without_entering_config() {
-        let id = PluginInstanceId::new("hai-auth", PluginInstanceName::named("auth-a1"));
+        let id = PluginInstanceId::new("example-auth", PluginInstanceName::named("auth-a1"));
         let single = id.to_singe_filter(json!({ "cache_url": "redis://redis:6379" }), Some("生产鉴权".to_string()), None, "default").unwrap();
         let filter: SgFilter = single.into();
 

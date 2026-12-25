@@ -4,3 +4,11 @@ target
 **/.git
 .DS_Store
 **/.DS_Store
+**/.env
+**/.env.*
+**/*.env
+**/node_modules
+**/dist
+**/.codegraph
+spacegate-admin/apps
+spacegate-admin/packages

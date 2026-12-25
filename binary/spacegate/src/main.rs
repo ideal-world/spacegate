@@ -7,34 +7,11 @@ fn main() -> Result<(), BoxError> {
     if let Some(plugins) = args.plugins {
         #[cfg(feature = "dylib")]
         {
-            for plugins in plugin_dirs(&plugins) {
-                let dir = match std::fs::read_dir(plugins) {
-                    Ok(dir) => dir,
-                    Err(e) => {
-                        eprintln!("skip plugin dir {:?}: {:?}", plugins, e);
-                        continue;
-                    }
-                };
-                for entry in dir {
-                    let entry = entry?;
-                    let path = entry.path();
-                    let ext = path.extension();
-                    let is_dylib = if cfg!(target_os = "windows") {
-                        ext == Some("dll".as_ref())
-                    } else if cfg!(target_os = "macos") {
-                        ext == Some("dylib".as_ref())
-                    } else {
-                        ext == Some("so".as_ref())
-                    };
-                    if path.is_file() && is_dylib {
-                        println!("loading plugin lib: {:?}", path);
-                        let res = unsafe { spacegate_shell::plugin::PluginRepository::global().register_dylib(&path) };
-                        if let Err(e) = res {
-                            eprintln!("fail to load plugin: {:?}", e);
-                        }
-                    }
-                }
+            let repo = spacegate_shell::plugin::PluginRepository::global();
+            for dir in plugin_dirs(&plugins) {
+                repo.register_dylib_dir(dir);
             }
+            repo.reload_dylib_dirs();
         }
         #[cfg(not(feature = "dylib"))]
         {

@@ -65,6 +65,12 @@ pub struct WasmPluginShellConfig {
     /// Optional OCI registry auth. Usually populated from Higress `imagePullSecret`.
     #[serde(default)]
     pub oci_auth: Option<OciAuthConfig>,
+    /// HTTP(S) Wasm 下载时附带的请求头。
+    ///
+    /// 仅用于 `http://` 与 `https://` 源，可承载 Bearer、Basic 或对象存储自定义认证头；
+    /// 不参与 OCI registry 的鉴权流程。
+    #[serde(default)]
+    pub http_headers: HashMap<String, String>,
     /// 可选 SHA-256 校验值，支持裸 hex 或 `sha256:<hex>`。
     ///
     /// 配置该字段后，host 会在编译前校验拉取到的 wasm 字节；字段变化也会自动让模块缓存失效。
@@ -81,15 +87,15 @@ pub struct WasmPluginShellConfig {
     /// 默认开启；关闭后每次创建/更新插件实例都会重新拉取并编译，适合开发调试。
     #[serde(default = "default_use_cache")]
     pub use_cache: bool,
-    /// 传给 guest `proxy_on_configure` 的配置：可为 JSON 对象;序列化为 YAML 字节给 hai 系插件。
+    /// 传给 guest `proxy_on_configure` 的配置：可为 JSON 对象;序列化为 YAML 字节给插件。
     #[serde(default)]
     pub plugin_config: serde_json::Value,
     #[serde(default)]
     pub fail_strategy: FailStrategy,
     /// `dispatch_http_call` 时 guest 传入的 cluster 名 → 真实 HTTP base URL。
     ///
-    /// 兼容 hai 的 Higress cluster 写法 `outbound|<port>||<host>.<ns>`：
-    /// 若直接命中则用配置 base，否则 host 会回退用 `:authority` header（hai 已带）发起请求。
+    /// 兼容 Higress cluster 写法 `outbound|<port>||<host>.<ns>`：
+    /// 若直接命中则用配置 base，否则 host 会回退用 `:authority` header发起请求。
     #[serde(default)]
     pub clusters: HashMap<String, String>,
     #[serde(default)]
@@ -133,6 +139,7 @@ impl Default for WasmPluginShellConfig {
         Self {
             url: String::new(),
             oci_auth: None,
+            http_headers: HashMap::new(),
             sha256: None,
             module_cache_key: None,
             use_cache: default_use_cache(),
@@ -172,9 +179,9 @@ impl WasmPluginShellConfig {
         self.limits.epoch_timeout_millis.unwrap_or(24 * 60 * 60 * 1000).clamp(1, 24 * 60 * 60 * 1000)
     }
 
-    /// 把 `plugin_config`（任意 JSON）转换为 hai 风格 YAML 字节流。
+    /// 把 `plugin_config`（任意 JSON）转换为 YAML 字节流。
     ///
-    /// hai-process-mix 在 `on_configure` 内是 `serde_yaml::from_slice::<PluginConfig>(&bytes)`，
+    /// example-plugin 在 `on_configure` 内是 `serde_yaml::from_slice::<PluginConfig>(&bytes)`，
     /// 所以无论上层用 JSON 还是 YAML 写，传给 guest 的都必须是 YAML 序列化结果。
     pub fn configuration_bytes(&self) -> Vec<u8> {
         if self.plugin_config.is_null() {

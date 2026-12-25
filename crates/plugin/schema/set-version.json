@@ -1,0 +1,36 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "设置版本插件配置",
+  "examples": [
+    {
+      "version": "Http11"
+    }
+  ],
+  "type": "object",
+  "required": [
+    "version"
+  ],
+  "properties": {
+    "version": {
+      "title": "HTTP版本",
+      "description": "version to set",
+      "allOf": [
+        {
+          "$ref": "#/definitions/PluginSupportedVersion"
+        }
+      ]
+    }
+  },
+  "definitions": {
+    "PluginSupportedVersion": {
+      "title": "HTTP协议版本",
+      "type": "string",
+      "enum": [
+        "Http10",
+        "Http11",
+        "Http2",
+        "Http3"
+      ]
+    }
+  }
+}

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# 编译 ai-gateway-queue Wasm 并推送到 OCI 仓库（需 oras + 仓库登录）
+# 编译 generic-queue Wasm 并推送到 OCI 仓库（需 oras + 仓库登录）
 set -euo pipefail
 
 REGISTRY="${REGISTRY:?请设置 REGISTRY，例如 ghcr.io/your-org}"
 TAG="${TAG:-v1.0.0}"
-IMAGE="${IMAGE:-ai-gateway-queue}"
+IMAGE="${IMAGE:-generic-queue}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WASM="$ROOT/plugins/wasm/target/wasm32-wasip1/release/spacegate_plugin_ai_gateway_queue.wasm"
 

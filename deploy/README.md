@@ -1,11 +1,11 @@
 # AI Gateway 队列限流 — 编译与部署指南
 
-本文档说明如何编译 `ai-gateway-queue` Wasm 插件，并在 **本地开发 / Docker / Kubernetes** 等环境中部署，以及如何将 Wasm 发布为 **OCI 制品**。
+本文档说明如何编译 `generic-queue` Wasm 插件，并在 **本地开发 / Docker / Kubernetes** 等环境中部署，以及如何将 Wasm 发布为 **OCI 制品**。
 
 相关文档：
 
 - **生产 K8S 部署手册**：[`docs/k8s/production-deployment.md`](../docs/k8s/production-deployment.md)
-- 插件行为与请求头：[`plugins/wasm/ai-gateway-queue/README.md`](../plugins/wasm/ai-gateway-queue/README.md)
+- 插件行为与请求头：[`plugins/wasm/generic-queue/README.md`](../plugins/wasm/generic-queue/README.md)
 - **AI Gateway 当前配置入口**：[`docs/ai-gateway/README.md`](../docs/ai-gateway/README.md)
 - 测试用例规格：[`docs/ai-gateway/test-spec.md`](../docs/ai-gateway/test-spec.md)
 - K8s manifest 目录：[`deploy/k8s/ai-gateway/`](k8s/ai-gateway/)
@@ -16,16 +16,16 @@
 
 ```text
 Client
-  → SpaceGate（ai-gateway-queue Wasm 插件）
-  → ai-gateway-service（限流 / 入队 / wait / worker / 回调）
+  → SpaceGate（generic-queue Wasm 插件）
+  → gateway-service（限流 / 入队 / wait / worker / 回调）
   → Redis 7+
   → 上游 LLM Service
 ```
 
 | 组件 | 作用 |
 |------|------|
-| **ai-gateway-queue**（Wasm） | 解析 Policy / Tenant，调用后端限流，配额内转发上游，超额 429/202/wait |
-| **ai-gateway-service** | 令牌桶、Redis Stream 队列、Worker、回调、指标 |
+| **generic-queue**（Wasm） | 解析 Policy / Tenant，调用后端限流，配额内转发上游，超额 429/202/wait |
+| **gateway-service** | 令牌桶、Redis Stream 队列、Worker、回调、指标 |
 | **SpaceGate** | 加载 Wasm，路由到上游 |
 | **Redis 7+** | 限流状态、队列、结果缓存 |
 
@@ -89,20 +89,20 @@ shasum -a 256 "$WASM"
 
 ### 2.5 插件配置要点
 
-Wasm 宿主侧需要完整 shell 配置（参考 [`.docker/ai-gateway-demo/plugin/wasm.ai-gateway-queue.json`](../../.docker/ai-gateway-demo/plugin/wasm.ai-gateway-queue.json)（工作区根目录）或 K8s `SgFilter`）：
+Wasm 宿主侧需要完整 shell 配置（参考 [`.docker/ai-gateway-demo/plugin/wasm.generic-queue.json`](../../.docker/ai-gateway-demo/plugin/wasm.generic-queue.json)（工作区根目录）或 K8s `SgFilter`）：
 
 | 字段 | 说明 |
 |------|------|
 | `url` | Wasm 来源：`file://`、`http(s)://` 或 `oci://` |
-| `plugin_config.service_cluster` | 固定 cluster 名，如 `ai-gateway-service` |
-| `clusters.ai-gateway-service` | 后端 base URL，如 `http://ai-gateway-service:18080` |
+| `plugin_config.service_cluster` | 固定 cluster 名，如 `gateway-service` |
+| `clusters.gateway-service` | 后端 base URL，如 `http://gateway-service:18080` |
 | `plugin_config.require_policy` | 是否强制 `X-RateLimit-Policy` |
 
 **注意：** 插件不要在 Gateway 与 HTTPRoute **重复挂载**，否则会执行两次限流（双倍扣 token）。
 
 ---
 
-## 3. 编译 ai-gateway-service（后端）
+## 3. 编译 gateway-service（后端）
 
 后端为普通 Rust 二进制，与 Wasm 分开构建。
 
@@ -111,17 +111,17 @@ Wasm 宿主侧需要完整 shell 配置（参考 [`.docker/ai-gateway-demo/plugi
 ```bash
 cd spacegate
 
-cargo build --release -p ai-gateway-service
+cargo build --release -p gateway-service
 
 REDIS_URL=redis://127.0.0.1/ \
 AI_UPSTREAM_BASE_URL=http://127.0.0.1:9000 \
 AI_REQUIRE_HTTPS_CALLBACK=false \
-./target/release/ai-gateway-service \
+./target/release/gateway-service \
   --port 18080 \
   --host 127.0.0.1
 ```
 
-配置模板：[`binary/ai-gateway-service/config/ai-gateway-service.example.toml`](../binary/ai-gateway-service/config/ai-gateway-service.example.toml)
+配置模板：[`binary/gateway-service/config/gateway-service.example.toml`](../binary/gateway-service/config/gateway-service.example.toml)
 
 ### 3.2 构建 Linux 容器镜像（K8s / Docker）
 
@@ -131,7 +131,7 @@ cd spacegate/deploy/k8s/ai-gateway
 # 默认镜像名 ai-gateway/service:dev
 ```
 
-Dockerfile：[`resource/docker/ai-gateway-service/Dockerfile`](../resource/docker/ai-gateway-service/Dockerfile)
+Dockerfile：[`resource/docker/gateway-service/Dockerfile`](../resource/docker/gateway-service/Dockerfile)
 
 导入本地集群（示例 k3d）：
 
@@ -151,7 +151,7 @@ k3d image import ai-gateway/service:dev -c <cluster-name>
 |------|------|------|
 | Redis 7+ | 6379 | 必须 |
 | Mock 上游 | 9000 | 任意 HTTP 服务 |
-| ai-gateway-service | 18080 | 队列后端 |
+| gateway-service | 18080 | 队列后端 |
 | SpaceGate | 9993 | 加载 Wasm + 路由 |
 
 ### 4.2 SpaceGate 文件配置
@@ -162,17 +162,17 @@ k3d image import ai-gateway/service:dev -c <cluster-name>
 ai-gateway-dev/.docker/ai-gateway-demo/
   config.json
   gateway/ai-demo/
-  plugin/wasm.ai-gateway-queue.json    # 仅 JSON
+  plugin/wasm.generic-queue.json    # 仅 JSON
   plugins/spacegate_plugin_ai_gateway_queue.wasm
 ```
 
-`resource/ai-gateway-demo/plugin/wasm.ai-gateway-queue.json` 内含本机绝对路径，**不要直接用于 Docker**；请使用 `.docker` 下已改为 `file:///etc/spacegate/plugins/...` 的版本。
+`resource/ai-gateway-demo/plugin/wasm.generic-queue.json` 内含本机绝对路径，**不要直接用于 Docker**；请使用 `.docker` 下已改为 `file:///etc/spacegate/plugins/...` 的版本。
 
-`wasm.ai-gateway-queue.json` 中 `clusters` 示例：
+`wasm.generic-queue.json` 中 `clusters` 示例：
 
 ```json
 "clusters": {
-  "ai-gateway-service": "http://127.0.0.1:18080"
+  "gateway-service": "http://127.0.0.1:18080"
 }
 ```
 
@@ -206,13 +206,13 @@ curl http://127.0.0.1:18080/healthz
 cd spacegate
 
 # 单元测试
-cargo test -p ai-gateway-service --lib
+cargo test -p gateway-service --lib
 
 # 集成测试（需 Redis）
-./binary/ai-gateway-service/scripts/run-integration-tests.sh
+./binary/gateway-service/scripts/run-integration-tests.sh
 
 # Wasm 策略逻辑
-./binary/ai-gateway-service/scripts/run-wasm-policy-tests.sh
+./binary/gateway-service/scripts/run-wasm-policy-tests.sh
 ```
 
 ---
@@ -226,7 +226,7 @@ cargo test -p ai-gateway-service --lib
 | 容器 | 端口 | 镜像 |
 |------|------|------|
 | ai-gateway-redis | 6379 | redis:7 |
-| ai-gateway-service | 18080 | ai-gateway/service:dev |
+| gateway-service | 18080 | ai-gateway/service:dev |
 | ai-gateway-spacegate | 9993 | spacegate + Wasm 挂载 |
 | ai-gateway-web | 9080 | 管理前端 |
 | ai-gateway-mock-upstream | 9000 | mock LLM |
@@ -265,7 +265,7 @@ SpaceGate DaemonSet 使用 `CONFIG=k8s:spacegate`，监听同 namespace 下的 G
 ### 6.2 一键部署 AI Gateway 栈
 
 ```bash
-# 1. 构建并导入 ai-gateway-service 镜像
+# 1. 构建并导入 gateway-service 镜像
 cd deploy/k8s/ai-gateway
 ./build-images.sh
 k3d image import ai-gateway/service:dev -c <cluster>   # 按需
@@ -281,39 +281,39 @@ k3d image import ai-gateway/service:dev -c <cluster>   # 按需
 
 1. 编译 `spacegate_plugin_ai_gateway_queue.wasm`
 2. 写入 `files/` 供 Kustomize 生成 ConfigMap
-3. `kubectl apply -k .` 部署 Redis、mock-upstream、wasm-server、ai-gateway-service、Gateway、HTTPRoute、SgFilter
+3. `kubectl apply -k .` 部署 Redis、mock-upstream、wasm-server、gateway-service、Gateway、HTTPRoute、SgFilter
 
 ### 6.3 资源说明
 
 | 资源 | 说明 |
 |------|------|
 | `ai-gateway-redis` | Redis 7 |
-| `ai-gateway-service` | 队列/限流后端 Service `:18080` |
+| `gateway-service` | 队列/限流后端 Service `:18080` |
 | `ai-gateway-wasm` | Nginx 通过 HTTP 分发 `.wasm`（免改 SpaceGate DaemonSet） |
 | `ai-gateway` Gateway | 监听 `:9993` |
 | `ai-api` HTTPRoute | `/v1/*` → mock-upstream |
-| `SgFilter ai-gateway-queue` | Wasm 插件 + `clusters` 映射（**推荐**） |
+| `SgFilter generic-queue` | Wasm 插件 + `clusters` 映射（**推荐**） |
 
 ### 6.4 Wasm 插件在 K8s 上的两种挂载方式
 
 #### 方式 A：SgFilter（推荐）
 
-完整 shell spec 含 `clusters`，见 [`sgfilter-ai-gateway-queue.yaml`](k8s/ai-gateway/sgfilter-ai-gateway-queue.yaml)：
+完整 shell spec 含 `clusters`，见 [`sgfilter-generic-queue.yaml`](k8s/ai-gateway/sgfilter-generic-queue.yaml)：
 
 ```yaml
 config:
   url: http://ai-gateway-wasm/spacegate_plugin_ai_gateway_queue.wasm
   clusters:
-    ai-gateway-service: http://ai-gateway-service:18080
+    gateway-service: http://gateway-service:18080
   plugin_config:
-    service_cluster: ai-gateway-service
+    service_cluster: gateway-service
     require_policy: true
     # ...
 ```
 
 #### 方式 B：Higress WasmPlugin
 
-[`wasmplugin-ai-gateway-queue.yaml`](k8s/ai-gateway/wasmplugin-ai-gateway-queue.yaml) 中 `defaultConfig` **不会**自动写入顶层 `clusters`，生产环境需配合 SgFilter 或扩展 CRD 转换逻辑。
+[`wasmplugin-generic-queue.yaml`](k8s/ai-gateway/wasmplugin-generic-queue.yaml) 中 `defaultConfig` **不会**自动写入顶层 `clusters`，生产环境需配合 SgFilter 或扩展 CRD 转换逻辑。
 
 私有 OCI 仓库需配置 `imagePullSecret`。
 
@@ -389,7 +389,7 @@ oras login ghcr.io -u YOUR_USER
 REGISTRY=ghcr.io/your-org
 TAG=v1.0.0
 
-oras push "${REGISTRY}/ai-gateway-queue:${TAG}" \
+oras push "${REGISTRY}/generic-queue:${TAG}" \
   --artifact-type application/vnd.module.wasm.content.layer.v1+wasm \
   "${WASM}:application/wasm"
 ```
@@ -397,7 +397,7 @@ oras push "${REGISTRY}/ai-gateway-queue:${TAG}" \
 推送成功后配置：
 
 ```yaml
-url: oci://ghcr.io/your-org/ai-gateway-queue:v1.0.0
+url: oci://ghcr.io/your-org/generic-queue:v1.0.0
 sha256: sha256:<上一步 shasum 输出>   # 可选，建议生产开启
 ```
 
@@ -408,7 +408,7 @@ sha256: sha256:<上一步 shasum 输出>   # 可选，建议生产开启
 ```bash
 docker run -d -p 5000:5000 --name registry registry:2
 
-oras push localhost:5000/ai-gateway-queue:v1 \
+oras push localhost:5000/generic-queue:v1 \
   --artifact-type application/vnd.module.wasm.content.layer.v1+wasm \
   "${WASM}:application/wasm"
 ```
@@ -416,7 +416,7 @@ oras push localhost:5000/ai-gateway-queue:v1 \
 SpaceGate 配置（本地/insecure）：
 
 ```text
-oci+http://localhost:5000/ai-gateway-queue:v1
+oci+http://localhost:5000/generic-queue:v1
 ```
 
 ### 7.5 OCI 注意事项
@@ -425,7 +425,7 @@ oci+http://localhost:5000/ai-gateway-queue:v1
 |----|------|
 | Docker Hub | 通常 **不支持** Wasm OCI Artifact，请用 GHCR / Harbor / ACR / ECR 等 |
 | 与容器镜像区别 | OCI Artifact 是单层 Wasm 文件，不是 `docker build` 的应用镜像 |
-| ai-gateway-service 镜像 | 仍用 [`build-images.sh`](k8s/ai-gateway/build-images.sh) 单独构建 |
+| gateway-service 镜像 | 仍用 [`build-images.sh`](k8s/ai-gateway/build-images.sh) 单独构建 |
 | 版本更新 | 改 tag 重新 push；或在配置中更新 `sha256` / `module_cache_key` 触发重新拉取 |
 
 ### 7.6 一键推送脚本（可选）
@@ -445,11 +445,11 @@ cargo build --release --target wasm32-wasip1 \
 
 DIGEST=$(shasum -a 256 "$WASM" | awk '{print $1}')
 
-oras push "${REGISTRY}/ai-gateway-queue:${TAG}" \
+oras push "${REGISTRY}/generic-queue:${TAG}" \
   --artifact-type application/vnd.module.wasm.content.layer.v1+wasm \
   "${WASM}:application/wasm"
 
-echo "url:      oci://${REGISTRY}/ai-gateway-queue:${TAG}"
+echo "url:      oci://${REGISTRY}/generic-queue:${TAG}"
 echo "sha256:   sha256:${DIGEST}"
 ```
 
@@ -466,8 +466,8 @@ REGISTRY=ghcr.io/your-org TAG=v1.0.0 ./deploy/push-wasm-oci.sh
 | 环境 | Wasm 分发 | 后端地址配置 | 入口 |
 |------|-----------|--------------|------|
 | 本地 Cargo | `file://.../plugins/*.wasm` | `127.0.0.1:18080` | `:9993` SpaceGate |
-| Docker | volume 挂载 `plugins/` | `http://ai-gateway-service:18080` | `:9993` / `:9080` 管理端 |
-| K8s（HTTP） | `http://ai-gateway-wasm/...` | `http://ai-gateway-service:18080` | Gateway `:9993` |
+| Docker | volume 挂载 `plugins/` | `http://gateway-service:18080` | `:9993` / `:9080` 管理端 |
+| K8s（HTTP） | `http://ai-gateway-wasm/...` | `http://gateway-service:18080` | Gateway `:9993` |
 | K8s / 生产（OCI） | `oci://registry/...:tag` | K8s Service DNS | Gateway `:9993` |
 
 ---
@@ -486,7 +486,7 @@ A: `plugin/` 目录下有 `.wasm` 文件，应移到 `plugins/` 子目录。
 **Q: macOS 二进制拷进 Linux 容器失败？**  
 A: 在 Linux 环境 `docker build` 或使用已构建的 `ai-gateway/service:dev` 镜像。
 
-**Q: WasmPlugin 无法连 ai-gateway-service？**  
+**Q: WasmPlugin 无法连 gateway-service？**
 A: Higress WasmPlugin 的 `defaultConfig` 不含 `clusters`，请用 **SgFilter** 或改用 OCI + 完整 spec。
 
 ---
@@ -495,8 +495,8 @@ A: Higress WasmPlugin 的 `defaultConfig` 不含 `clusters`，请用 **SgFilter*
 
 ```text
 spacegate/
-├── plugins/wasm/ai-gateway-queue/     # Wasm 插件源码
-├── binary/ai-gateway-service/         # 队列/限流后端
+├── plugins/wasm/generic-queue/     # Wasm 插件源码
+├── binary/gateway-service/         # 队列/限流后端
 ├── resource/ai-gateway-demo/          # 文件模式配置模板
 ├── deploy/
 │   ├── README.md                      # 本文档

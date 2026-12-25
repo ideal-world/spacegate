@@ -133,7 +133,7 @@ mod tests {
     use super::{decode_plugin_config_value, encode_plugin_config_value};
 
     fn plugin_id() -> PluginInstanceId {
-        PluginInstanceId::new("hai-auth", PluginInstanceName::named("auth-a1"))
+        PluginInstanceId::new("example-auth", PluginInstanceName::named("auth-a1"))
     }
 
     #[test]
@@ -150,7 +150,7 @@ mod tests {
         assert_eq!(decoded.spec, json!({ "cache_url": "redis://redis:6379" }));
 
         let legacy_config = json!({
-            "code": "hai-auth",
+            "code": "example-auth",
             "kind": "named",
             "name": "auth-a1",
             "spec": { "legacy": true }

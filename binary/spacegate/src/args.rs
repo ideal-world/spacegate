@@ -129,8 +129,9 @@ mod tests {
 
     #[test]
     fn accepts_runtime_gateway_class() {
-        let args = Args::try_parse_from(["spacegate", "--config", "static:/tmp/config.json", "--gateway-class-name", "ai-spacegate"]).expect("gateway class argument should parse");
+        let args =
+            Args::try_parse_from(["spacegate", "--config", "static:/tmp/config.json", "--gateway-class-name", "example-spacegate"]).expect("gateway class argument should parse");
 
-        assert_eq!(args.gateway_class_name, "ai-spacegate");
+        assert_eq!(args.gateway_class_name, "example-spacegate");
     }
 }

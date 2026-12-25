@@ -1,7 +1,6 @@
 [workspace]
 members = [
   "hello-world",
-  "ai-gateway-queue",
 ]
 resolver = "2"
 

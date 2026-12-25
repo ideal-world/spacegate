@@ -154,14 +154,14 @@ mod tests {
         let gateway = Gateway {
             metadata: ObjectMeta::default(),
             spec: GatewaySpec {
-                gateway_class_name: "ai-spacegate".to_string(),
+                gateway_class_name: "example-spacegate".to_string(),
                 listeners: Vec::new(),
                 addresses: None,
             },
             status: None,
         };
 
-        assert!(gateway_uses_class(&gateway, "ai-spacegate"));
+        assert!(gateway_uses_class(&gateway, "example-spacegate"));
         assert!(!gateway_uses_class(&gateway, "spacegate"));
     }
 

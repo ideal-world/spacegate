@@ -1,0 +1,21 @@
+[package]
+name = "spacegate-plugin-abi"
+version.workspace = true
+authors.workspace = true
+description = "Versioned C ABI contract and SDK for SpaceGate native dynamic plugins"
+keywords.workspace = true
+categories.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+repository.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "spacegate_plugin_abi"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }

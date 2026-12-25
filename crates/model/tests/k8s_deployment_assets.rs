@@ -29,11 +29,9 @@ fn rbac_contains_resource(manifest: &str, kind: &str, name: &str, resource: &str
 fn rbac_manifests_include_mcp_route() {
     let gateway = include_str!("../../../resource/kube-manifests/spacegate-gateway.yaml");
     let admin = include_str!("../../../resource/kube-manifests/spacegate-admin-server.yaml");
-    let cluster = include_str!("../../../deploy/k8s/ai-gateway/spacegate-rbac-cluster.yaml");
 
     assert!(rbac_contains_resource(gateway, "Role", "spacegate", "mcproutes"));
     assert!(rbac_contains_resource(admin, "ClusterRole", "spacegate-admin", "mcproutes"));
-    assert!(rbac_contains_resource(cluster, "ClusterRole", "spacegate-k8s-config", "mcproutes"));
 }
 
 /// Ensures the Spacegate controller can update the cluster-scoped GatewayClass status it owns.
@@ -48,7 +46,7 @@ fn rbac_manifests_allow_gateway_class_status_reconciliation() {
 /// Ensures CRDs queried during K8s startup are installed before the controller.
 #[test]
 fn test_deploy_applies_required_custom_resource_definitions() {
-    let deploy_script = include_str!("../../../deploy/k8s/test-spacegate/deploy.sh");
+    let deploy_script = include_str!("../../../docs/k8s/installation.md");
 
     assert!(deploy_script.contains("resource/kube-manifests/spacegate-httproute.yaml"));
     assert!(deploy_script.contains("resource/kube-manifests/spacegate-mcproute.yaml"));
@@ -74,15 +72,6 @@ fn release_workflow_builds_wasm_and_dylib_capable_gateway() {
     let expected = "cargo build --release -p spacegate --features build-k8s,wasm,dylib";
 
     assert_eq!(workflow.matches(expected).count(), 2);
-}
-
-/// Ensures the bundled HAI dylib exposes plugin-owned schemas to the Admin API.
-#[test]
-fn gateway_image_builds_hai_plugins_with_schema_metadata() {
-    let dockerfile = include_str!("../../../resource/docker/spacegate-k8s/Dockerfile");
-    let command = dockerfile.split_whitespace().collect::<Vec<_>>().join(" ");
-
-    assert!(command.contains("cargo build --manifest-path /hai-hub/Cargo.toml --release -p hai-hub-spacegate-plugins --features schema"));
 }
 
 /// Ensures the base DaemonSet keeps the image-bundled plugin directory and exposes a mount directory.
@@ -153,66 +142,23 @@ fn gateway_manifest_declares_observability_environment() {
     }
 }
 
-/// Keeps the operations-facing AI Gateway bundle separate from demo resources.
 #[test]
-fn ai_gateway_production_bundle_uses_external_redis_and_file_wasm() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let production = root.join("deploy/k8s/ai-gateway/production");
-
-    assert!(production.join("kustomization.yaml").is_file(), "missing production Kustomize entry point");
-    assert!(production.join("README.md").is_file(), "missing operations deployment guide");
-
-    let kustomization = std::fs::read_to_string(production.join("kustomization.yaml")).expect("read production Kustomization");
-    assert!(kustomization.contains("ai-gateway-service.yaml"));
-    assert!(kustomization.contains("httproute-ai.yaml"));
-    assert!(kustomization.contains("sgfilter-ai-gateway-queue.yaml"));
-    assert!(!kustomization.contains("gateway-ai.yaml"));
-    assert!(!kustomization.contains("mock-upstream.yaml"));
-    assert!(!kustomization.contains("redis.yaml"));
-    assert!(
-        root.join("deploy/k8s/ai-gateway/production-with-dedicated-gateway/kustomization.yaml").is_file(),
-        "missing optional dedicated Gateway overlay"
-    );
-
-    let service = std::fs::read_to_string(production.join("ai-gateway-service.yaml")).expect("read AI Gateway service manifest");
-    assert!(service.contains("secretKeyRef"));
-    assert!(service.contains("name: ai-gateway-queue"));
-    assert!(service.contains("ai-gateway-queue-redis"));
-
-    let filter = std::fs::read_to_string(production.join("sgfilter-ai-gateway-queue.yaml")).expect("read AI Gateway filter manifest");
-    assert!(filter.contains("file:///lib/spacegate/wasm/spacegate_plugin_ai_gateway_queue.wasm"));
-    assert!(!filter.contains("file:///plugins/ai-gateway-queue.wasm"));
-    assert!(filter.contains("http://ai-gateway-queue:18080"));
-
-    let gateway = include_str!("../../../resource/kube-manifests/spacegate-gateway.yaml");
-    assert!(gateway.contains("mountPath: /plugins"));
-    assert!(gateway.contains("path: /opt/spacegate/wasm"));
+fn gateway_image_builds_and_runs_the_workspace_binary() {
+    let dockerfile = include_str!("../../../resource/docker/spacegate-k8s/Dockerfile");
+    assert!(dockerfile.contains("cargo build --release -p spacegate --features build-k8s,wasm,dylib"));
+    assert!(dockerfile.contains("COPY --from=builder /app/target/release/spacegate /usr/local/bin/spacegate"));
+    assert!(dockerfile.contains("ENV CONFIG=k8s:"));
 }
 
-/// Ensures the Admin deployment receives its Nginx proxy configuration from Kubernetes.
 #[test]
-fn admin_manifest_mounts_nginx_config_map() {
+fn admin_manifest_uses_combined_server_and_private_configuration() {
     let admin = include_str!("../../../resource/kube-manifests/spacegate-admin-server.yaml");
-    let documents = yaml_documents(admin);
-
-    assert!(documents.iter().any(|document| {
-        document.get("kind").and_then(serde_json::Value::as_str) == Some("ConfigMap")
-            && document.pointer("/metadata/name").and_then(serde_json::Value::as_str) == Some("spacegate-admin-nginx")
-            && document.pointer("/data/nginx.conf").and_then(serde_json::Value::as_str).is_some_and(|config| config.contains("proxy_pass http://ai-gateway-queue:18080;"))
-    }));
-
-    let deployment = documents
-        .iter()
-        .find(|document| document.get("kind").and_then(serde_json::Value::as_str) == Some("Deployment"))
-        .expect("spacegate admin manifest must include a Deployment");
-    let mounts = deployment.pointer("/spec/template/spec/containers/0/volumeMounts").and_then(serde_json::Value::as_array).expect("admin container must mount Nginx config");
-    assert!(mounts.iter().any(|mount| {
-        mount.get("name").and_then(serde_json::Value::as_str) == Some("nginx-config")
-            && mount.get("mountPath").and_then(serde_json::Value::as_str) == Some("/etc/nginx/nginx.conf")
-            && mount.get("subPath").and_then(serde_json::Value::as_str) == Some("nginx.conf")
-            && mount.get("readOnly").and_then(serde_json::Value::as_bool) == Some(true)
-    }));
-
-    let start_script = include_str!("../../../resource/docker/spacegate-admin/start.sh");
-    assert!(start_script.contains("./admin-server -H 127.0.0.1 -p 9081 -c \"$CONFIG\""));
+    let deployment = yaml_documents(admin).into_iter().find(|document| document["kind"] == "Deployment").expect("admin Deployment");
+    let container = &deployment["spec"]["template"]["spec"]["containers"][0];
+    assert_eq!(container["ports"][0]["containerPort"], 9080);
+    assert_eq!(container["readinessProbe"]["httpGet"]["path"], "/ready");
+    assert_eq!(container["envFrom"][0]["secretRef"]["name"], "spacegate-admin-config");
+    let nginx = include_str!("../../../spacegate-admin/images/combined/nginx.conf");
+    assert!(nginx.contains("location /api/v1/"));
+    assert!(nginx.contains("proxy_pass http://127.0.0.1:3000;"));
 }

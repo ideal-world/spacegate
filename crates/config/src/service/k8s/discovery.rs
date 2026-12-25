@@ -113,7 +113,10 @@ mod tests {
     fn explicit_gateway_instance_overrides_gateway_class_label() {
         let labels = BTreeMap::from([(spacegate_model::constants::KUBE_OBJECT_INSTANCE.to_string(), "label-spacegate.label-namespace".to_string())]);
 
-        assert_eq!(resolve_gateway_instance(Some("ai-spacegate.ai-hai"), &labels), "ai-spacegate.ai-hai");
+        assert_eq!(
+            resolve_gateway_instance(Some("example-spacegate.example-system"), &labels),
+            "example-spacegate.example-system"
+        );
     }
 
     #[test]

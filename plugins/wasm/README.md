@@ -11,7 +11,7 @@ plugins/wasm/
     Cargo.toml
     src/lib.rs
     plugin.yaml
-  ai-gateway-queue/
+  generic-queue/
     Cargo.toml
     src/lib.rs
     plugin.yaml

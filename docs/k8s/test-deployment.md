@@ -5,7 +5,7 @@
 ## 部署目标
 
 - 构建当前 SpaceGate 代码为 K8S 测试镜像。
-- 从 `hai-hub` 构建 `hai-hub-spacegate-plugins` 动态库，并放入镜像 `/lib/spacegate/plugins/`。
+- 从 `hai-hub` 构建 `generic-spacegate-plugins` 动态库，并放入镜像 `/lib/spacegate/plugins/`。
 - 安装或更新 `spacegate` namespace、Gateway API CRD、SpaceGate CRD/RBAC/DaemonSet。
 - 将 SpaceGate DaemonSet 镜像切换为本次构建的测试镜像。
 - 创建一组测试 Gateway、HTTPRoute 和 mock upstream，用于验证网关配置已被 SpaceGate K8S listener 接收。
@@ -41,7 +41,7 @@ cd /path/to/spacegate
 脚本默认按当前仓库旁边的 `../hai-hub` 查找插件项目。如果目录不同，显式指定：
 
 ```bash
-HAI_HUB_ROOT=/path/to/hai-hub ./deploy/k8s/test-spacegate/deploy.sh
+HUB_ROOT=/path/to/hai-hub ./deploy/k8s/test-spacegate/deploy.sh
 ```
 
 如果是 `kind` 测试集群，需要把本地镜像导入集群：
@@ -89,7 +89,7 @@ APPLY_OTEL_STACK=false OTEL_ENABLED=false ./deploy/k8s/test-spacegate/deploy.sh
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
 | `SPACEGATE_IMAGE` | `spacegate:test` | 部署到 DaemonSet 的 SpaceGate 镜像 |
-| `HAI_HUB_ROOT` | `../hai-hub` | `hai-hub` 仓库路径，用于构建 HAI dylib 插件 |
+| `HUB_ROOT` | `../hai-hub` | `hai-hub` 仓库路径，用于构建 HAI dylib 插件 |
 | `BUILD_IMAGE` | `true` | 是否本地执行 `docker build` |
 | `LOAD_KIND` | `false` | 是否导入镜像到 kind |
 | `KIND_CLUSTER` | `kind` | kind 集群名 |
@@ -107,7 +107,7 @@ APPLY_OTEL_STACK=false OTEL_ENABLED=false ./deploy/k8s/test-spacegate/deploy.sh
 | `OTEL_ENDPOINT` | `http://spacegate-otel-collector.spacegate.svc.cluster.local:4317` | OTLP Collector 地址 |
 | `OTEL_PROTOCOL` | `grpc` | OTLP 协议，支持 `grpc` / `http` |
 | `OTEL_TRACES_ENABLED` | `true` | 是否导出 traces |
-| `OTEL_TRACES_SAMPLE_RATIO` | `1.0` | trace 采样率 |
+| `OTEL_TRACES_SAMPLE_RATIO` | `0.1` | trace 采样率（仅诊断用，审计以 logs 为准） |
 | `OTEL_METRICS_ENABLED` | `true` | 是否导出 metrics |
 | `OTEL_METRICS_EXPORT_INTERVAL_MS` | `60000` | metrics 导出间隔 |
 | `OTEL_LOGS_ENABLED` | `true` | 是否导出 logs |
@@ -121,7 +121,7 @@ APPLY_OTEL_STACK=false OTEL_ENABLED=false ./deploy/k8s/test-spacegate/deploy.sh
 
 1. 检查 `kubectl`、`docker` 等命令。
 2. 使用 `rg` 检查 SpaceGate 内置侧是否仍残留 HAI feature/注册引用。
-3. 使用 `resource/docker/spacegate-k8s/Dockerfile` 构建当前代码镜像：SpaceGate 编译启用 `build-k8s,wasm,dylib,static-openssl`；`hai-hub-spacegate-plugins` 在同一镜像构建中编译为 Linux `.so`。
+3. 使用 `resource/docker/spacegate-k8s/Dockerfile` 构建当前代码镜像：SpaceGate 编译启用 `build-k8s,wasm,dylib,static-openssl`；`generic-spacegate-plugins` 在同一镜像构建中编译为 Linux `.so`。
 4. 可选导入镜像到 `kind` 或 `k3d`。
 5. 应用：
    - `resource/kube-manifests/gateway-api-0.6.2-experimental-china.yaml`
@@ -193,14 +193,11 @@ curl -i http://<node-ip>:9993/
 
 ## HAI 插件如何加载
 
-当前测试镜像通过 SpaceGate 的 native dylib 路径加载 HAI 插件：
+当前测试镜像将 HAI 插件静态链接到由 `HUB_ROOT` 构建的 `generic-spacegate` 二进制；最终镜像以该二进制作为 `/usr/local/bin/spacegate` 启动。
 
-- `binary/spacegate` 启用 `dylib` feature 后，会扫描启动参数 `--plugins/-p` 或环境变量 `PLUGINS` 指向的目录。
-- Linux 镜像中默认插件目录是 `/lib/spacegate/plugins`；K8s 挂载插件建议使用 `/var/lib/spacegate/plugins`，避免覆盖镜像内置插件目录。
-- Dockerfile 会从 `HAI_HUB_ROOT` 对应的仓库构建 `hai-hub-spacegate-plugins`，并复制 `libhai_hub_spacegate_plugins.so` 到该目录。
-- 该 dylib 暴露 `register(repo: &PluginRepository)`，一次性注册 `hub-request-id`、`hai-observe`、`hai-auth`、`hai-asset`、`hai-quota`、`hai-dispatch`。
-
-注意：动态库只在 SpaceGate 进程启动时扫描加载。更新 HAI 插件代码后，需要重新构建镜像并滚动重启 DaemonSet。
+- HAI 静态注册 `hub-request-id`、`hai-observe`、`hai-auth`、`hai-asset`、`hai-quota`、`hai-dispatch`。
+- `/lib/spacegate/plugins` 只保留给可选的第三方 native dylib；不要通过挂载 `.so` 更新 HAI。
+- 更新 HAI 插件代码后，需要重新构建镜像并滚动重启 DaemonSet。
 
 ## OTLP 配置如何引入
 
@@ -243,7 +240,7 @@ env:
   - name: SPACEGATE_OTEL_TRACES_ENABLED
     value: "true"
   - name: SPACEGATE_OTEL_TRACES_SAMPLE_RATIO
-    value: "1.0"
+    value: "0.1"
   - name: SPACEGATE_OTEL_METRICS_ENABLED
     value: "true"
   - name: SPACEGATE_OTEL_METRICS_EXPORT_INTERVAL_MS

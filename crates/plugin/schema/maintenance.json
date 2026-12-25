@@ -1,0 +1,87 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "维护插件配置",
+  "examples": [
+    {
+      "enabled_time_range": [
+        {
+          "end": "18:00:00",
+          "start": "09:00:00"
+        }
+      ],
+      "exclude_ip_range": [
+        "192.0.2.0/24"
+      ],
+      "msg": "The service is temporarily unavailable for maintenance.",
+      "redirect": "/maintenance",
+      "title": "Scheduled maintenance"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "enabled_time_range": {
+      "title": "启用时间范围",
+      "description": "enable time range",
+      "default": null,
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "$ref": "#/definitions/Range_of_NaiveTime"
+      }
+    },
+    "exclude_ip_range": {
+      "title": "排除IP范围",
+      "description": "exclude ip range",
+      "default": null,
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
+    },
+    "msg": {
+      "title": "维护消息",
+      "description": "maintenance message",
+      "default": "We apologize for the inconvenience, but we are currently performing system maintenance. We will be back to normal shortly./n Thank you for your patience, understanding, and support.",
+      "type": "string"
+    },
+    "redirect": {
+      "title": "重定向路径",
+      "description": "return code 307 to redirect to a specified path",
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "title": {
+      "title": "页面标题",
+      "description": "maintenance page title",
+      "default": "System Maintenance",
+      "type": "string"
+    }
+  },
+  "definitions": {
+    "Range_of_NaiveTime": {
+      "type": "object",
+      "required": [
+        "end",
+        "start"
+      ],
+      "properties": {
+        "end": {
+          "type": "string",
+          "format": "partial-date-time"
+        },
+        "start": {
+          "type": "string",
+          "format": "partial-date-time"
+        }
+      }
+    }
+  }
+}

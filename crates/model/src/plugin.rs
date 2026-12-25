@@ -427,14 +427,14 @@ mod test {
 
     #[test]
     fn plugin_config_defaults_display_name_for_legacy_json() {
-        let config: PluginConfig = serde_json::from_str(r#"{"code":"hai-auth","kind":"named","name":"auth-a1","spec":{}}"#).expect("legacy plugin config should deserialize");
+        let config: PluginConfig = serde_json::from_str(r#"{"code":"example-auth","kind":"named","name":"auth-a1","spec":{}}"#).expect("legacy plugin config should deserialize");
 
         assert_eq!(config.display_name, None);
     }
 
     #[test]
     fn plugin_config_preserves_display_name_without_changing_id() {
-        let mut config: PluginConfig = serde_json::from_str(r#"{"code":"hai-auth","kind":"named","name":"auth-a1","display_name":"生产鉴权","spec":{}}"#)
+        let mut config: PluginConfig = serde_json::from_str(r#"{"code":"example-auth","kind":"named","name":"auth-a1","display_name":"生产鉴权","spec":{}}"#)
             .expect("plugin config with display name should deserialize");
         let original_id = config.id.clone();
 
@@ -455,13 +455,13 @@ mod test {
     #[test]
     fn plugin_metadata_serializes_title() {
         let metadata = PluginMetaData {
-            title: Some("HAI API Key Authentication".into()),
+            title: Some("Example API Key Authentication".into()),
             ..PluginMetaData::default()
         };
 
         let value = serde_json::to_value(metadata).expect("plugin metadata should serialize");
 
-        assert_eq!(value["title"], "HAI API Key Authentication");
+        assert_eq!(value["title"], "Example API Key Authentication");
     }
 
     #[test]

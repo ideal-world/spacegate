@@ -112,7 +112,7 @@ pub struct RequestContext {
     pub last_call_headers: HeaderMap,
     pub last_call_trailers: HeaderMap,
     pub last_call_body: Bytes,
-    /// 最近一次 dispatch_http_call 返回的状态码（hai 用 `:status` 伪头读取）。
+    /// 最近一次 dispatch_http_call 返回的状态码（插件用 `:status` 伪头读取）。
     pub last_call_status: u16,
     pub last_call_status_message: String,
     /// guest 显式 `resume_http_request()` 后置 true；Vm 退出 Pause 等待循环。

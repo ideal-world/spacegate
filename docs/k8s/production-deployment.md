@@ -1,5 +1,7 @@
 # SpaceGate 生产 K8S 部署手册
 
+> 2026-11-24：本文中的旧 Vue / Wasm 部署步骤仅作历史参考。当前发布使用 [网关与新 Admin 发布手册](native-plugin-release-runbook.md)；旧前端仓库与 all-in-one 文件已移至工作区外的 `spacegate-legacy-reference`，不再参与当前构建。
+
 本文档用于指导运维和开发把当前工作区的 SpaceGate、SpaceGate Admin、AI Gateway 后端和 Wasm 插件按生产 K8S 方式部署。本文不使用 `Dockerfile.all-in-one` 单容器方案；生产环境必须按组件拆分部署、独立扩缩容、独立升级和回滚。
 
 ## 1. 适用范围
@@ -8,8 +10,8 @@
 
 - SpaceGate K8S Gateway DaemonSet。
 - `spacegate-admin` 管理前后端合并镜像，包含 `spacegate-admin-fe` 静态资源和 `spacegate-admin-server` 后端。
-- `ai-gateway-service` 队列、限流、wait、worker、回调服务。
-- `ai-gateway-queue` Wasm 插件作为系统制品内置在 SpaceGate 镜像中。
+- `gateway-service` 队列、限流、wait、worker、回调服务。
+- `generic-queue` Wasm 插件作为系统制品内置在 SpaceGate 镜像中。
 - Redis、对象存储、OTEL Collector、ClickHouse 等外部依赖的接入要求。
 - 生产部署、验证、升级、回滚和运维检查。
 
@@ -37,9 +39,9 @@
 
 必须注意：
 
-- `deploy/k8s/ai-gateway/build-images.sh` 仅构建 AI Gateway Service 与 K8s SpaceGate 镜像；运行时需要通过 `HAI_HUB_ROOT` 指定包含 `hai-hub-spacegate-plugins` 的 `hai-hub` 仓库。Admin 合并镜像按本手册的独立步骤构建。
+- `deploy/k8s/ai-gateway/build-images.sh` 仅构建 AI Gateway Service 与 K8s SpaceGate 镜像；运行时需要通过 `HUB_ROOT` 指定包含 `generic-spacegate-plugins` 的 `hai-hub` 仓库。Admin 合并镜像按本手册的独立步骤构建。
 - `deploy/k8s/ai-gateway/admin-ui.yaml` 是旧的 Admin Server 和 Admin Web 拆分示例，其中 `imagePullPolicy: Never`、`ai-gateway/web:k8s-spa`、`ai-gateway/admin-server:dev` 是本地/测试值。当前推荐使用 `resource/kube-manifests/spacegate-admin-server.yaml` 和 `spacegate-admin` 合并镜像。
-- `deploy/k8s/ai-gateway/ai-gateway-service.yaml` 中的 `ai-gateway/service:v20260601-fix`、`AI_REQUIRE_HTTPS_CALLBACK=false` 是测试值。
+- `deploy/k8s/ai-gateway/gateway-service.yaml` 中的 `ai-gateway/service:v20260601-fix`、`AI_REQUIRE_HTTPS_CALLBACK=false` 是测试值。
 - `deploy/k8s/ai-gateway/mock-upstream.yaml` 是模拟上游，生产必须替换为真实 LLM Service。
 - `deploy/k8s/test-spacegate/otel-stack.yaml` 使用 `clickhouse/clickhouse-server:latest`、空密码和 `emptyDir`，只适合测试。
 
@@ -50,7 +52,7 @@ Admin user
   -> Ingress / LoadBalancer
      -> /           -> spacegate-admin
      -> /api        -> spacegate-admin -> container local spacegate-admin-server
-     -> /ai-gateway -> ai-gateway-queue admin APIs
+     -> /ai-gateway -> generic-queue admin APIs
 
 External client
   -> LoadBalancer / NodePort / hostNetwork node ip
@@ -59,7 +61,7 @@ External client
   -> Upstream LLM service
 
 SpaceGate Wasm filter
-  -> ai-gateway-queue
+  -> generic-queue
   -> Redis
   -> Object storage, optional for large body offload
   -> Callback endpoint, optional for queue policy
@@ -76,9 +78,9 @@ SpaceGate / services
 | --- | --- | --- |
 | SpaceGate | K8S Gateway 数据面，监听 Gateway/HTTPRoute/SgFilter/WasmPlugin | Gateway listener 端口，例如 `9993` |
 | `spacegate-admin` | 管理前端 SPA + 管理 K8S 中 Gateway、HTTPRoute、SgFilter、WasmPlugin 等资源 | `9080`，容器内 Admin Server 监听 `9081` |
-| `ai-gateway-queue` | Redis 队列、限流、wait、worker、回调、管理接口 | `18080` |
+| `generic-queue` | Redis 队列、限流、wait、worker、回调、管理接口 | `18080` |
 | Redis | 队列、令牌桶、结果、DLQ、回调重试状态 | `6379` |
-| Wasm 文件 | `ai-gateway-queue` 系统插件制品 | 容器内 `/lib/spacegate/wasm/spacegate_plugin_ai_gateway_queue.wasm` |
+| Wasm 文件 | `generic-queue` 系统插件制品 | 容器内 `/lib/spacegate/wasm/spacegate_plugin_ai_gateway_queue.wasm` |
 | OTEL Collector | 接收 SpaceGate OTLP logs/traces/metrics | `4317` / `4318` |
 
 ## 4. 生产前置条件
@@ -100,9 +102,9 @@ SpaceGate / services
 | --- | --- |
 | SpaceGate 镜像 | `<registry>/spacegate:<version>` |
 | SpaceGate Admin 合并镜像 | `<registry>/spacegate-admin:<version>` |
-| AI Gateway Service 镜像 | `<registry>/ai-gateway-service:<version>` |
+| AI Gateway Service 镜像 | `<registry>/gateway-service:<version>` |
 | Wasm 文件 | SpaceGate 镜像内 `/lib/spacegate/wasm/spacegate_plugin_ai_gateway_queue.wasm` |
-| 可选 Wasm OCI Artifact | `oci://<registry>/ai-gateway-queue:<version>` |
+| 可选 Wasm OCI Artifact | `oci://<registry>/generic-queue:<version>` |
 
 版本建议使用不可变 tag，例如：
 
@@ -135,7 +137,7 @@ export REGISTRY="registry.example.com/spacegate"
 export VERSION="v2026.07.10-002"
 export SPACEGATE_IMAGE="${REGISTRY}/spacegate:${VERSION}"
 export SPACEGATE_ADMIN_IMAGE="${REGISTRY}/spacegate-admin:${VERSION}"
-export AI_GATEWAY_SERVICE_IMAGE="${REGISTRY}/ai-gateway-service:${VERSION}"
+export AI_GATEWAY_SERVICE_IMAGE="${REGISTRY}/gateway-service:${VERSION}"
 export ADMIN_NGINX_IMAGE="nginx:1.27-bookworm"
 ```
 
@@ -150,7 +152,7 @@ test -d "$ADMIN_FE_ROOT"
 
 ### 5.1 构建 SpaceGate K8S 镜像
 
-如果生产镜像需要包含 `hai-hub-spacegate-plugins` dylib，使用当前仓库已有 Dockerfile：
+生产网关镜像使用当前仓库已有 Dockerfile；它会把 HAI 插件静态链接到网关二进制：
 
 ```bash
 docker build \
@@ -165,16 +167,15 @@ docker push "$SPACEGATE_IMAGE"
 说明：
 
 - 该 Dockerfile 会构建 `spacegate`，启用 `build-k8s,wasm,dylib,static-openssl`。
-- 该 Dockerfile 会从 `hai_hub` build context 构建 `libhai_hub_spacegate_plugins.so` 并复制到 `/lib/spacegate/plugins/`。
-- 生产 DaemonSet 可通过 `PLUGINS=/lib/spacegate/plugins,/var/lib/spacegate/plugins` 同时扫描镜像内置插件和 K8s 挂载插件；不要把 volume 直接挂载覆盖 `/lib/spacegate/plugins`。
-- 动态库只在 SpaceGate 进程启动时扫描加载；插件代码更新后必须重新构建镜像并滚动重启 DaemonSet。
-- 如果生产不需要 HAI dylib，请使用不含 `hai-plugin-builder` 阶段的生产 Dockerfile，并保持启动参数 `-c k8s:spacegate`。
+- 该 Dockerfile 会从 `hai_hub` build context 构建 `generic-spacegate`，并复制为 `/usr/local/bin/spacegate`；HAI 插件不再作为 `.so` 交付。
+- `/lib/spacegate/plugins` 仍可用于可选的第三方 native dylib，但不要通过覆盖该目录更新 HAI。
+- 更新 HAI 插件代码后必须重新构建镜像并滚动重启 DaemonSet。
 
 ### 5.2 构建 AI Gateway Service 镜像
 
 ```bash
 docker build \
-  -f spacegate/resource/docker/ai-gateway-service/Dockerfile \
+  -f spacegate/resource/docker/gateway-service/Dockerfile \
   -t "$AI_GATEWAY_SERVICE_IMAGE" \
   spacegate
 
@@ -232,11 +233,11 @@ docker push "$SPACEGATE_ADMIN_IMAGE"
 | --- | --- |
 | `/` | `spacegate-admin-fe/dist` 静态资源 |
 | `/api/` | 容器内 `127.0.0.1:9081` |
-| `/ai-gateway/` | ConfigMap 中固定的 `http://ai-gateway-queue:18080` |
+| `/ai-gateway/` | ConfigMap 中固定的 `http://generic-queue:18080` |
 
 ### 5.4 Wasm 插件分发方式
 
-生产把 `ai-gateway-queue` 作为系统 Wasm 内置到 SpaceGate 镜像；`/plugins` hostPath 只保留给外置扩展：
+生产把 `generic-queue` 作为系统 Wasm 内置到 SpaceGate 镜像；`/plugins` hostPath 只保留给外置扩展：
 
 ```text
 container: /lib/spacegate/wasm/spacegate_plugin_ai_gateway_queue.wasm
@@ -306,7 +307,7 @@ kubectl rollout status daemonset/spacegate -n spacegate --timeout=300s
 
 ## 7. 部署 AI Gateway 后端
 
-AI Gateway 的唯一生产入口是 `deploy/k8s/ai-gateway/production/README.md`。该手册创建 `ai-gateway-queue-redis` Secret 和 `ai-gateway-queue-runtime` ConfigMap，并部署 Kubernetes Service `ai-gateway-queue:18080`。不要使用旧示例中的 `ai-gateway-runtime`、`ai-gateway-service` 或单副本 Redis 清单。
+AI Gateway 的唯一生产入口是 `deploy/k8s/ai-gateway/production/README.md`。该手册创建 `generic-queue-redis` Secret 和 `generic-queue-runtime` ConfigMap，并部署 Kubernetes Service `generic-queue:18080`。不要使用旧示例中的 `ai-gateway-runtime`、`gateway-service` 或单副本 Redis 清单。
 
 ## 8. 部署 SpaceGate Admin
 
@@ -336,11 +337,11 @@ kubectl get svc spacegate-admin -n spacegate
 
 ```text
 /api/        -> http://spacegate-admin.spacegate.svc.cluster.local:9080/api/
-/ai-gateway/ -> http://ai-gateway-queue.spacegate.svc.cluster.local:18080/
+/ai-gateway/ -> http://generic-queue.spacegate.svc.cluster.local:18080/
 /           -> 前端静态资源
 ```
 
-当前 `spacegate-admin` 的 Nginx 由 `spacegate-admin-nginx` ConfigMap 挂载；更新该 ConfigMap 后必须 rollout `spacegate-admin` Deployment。`/ai-gateway` 固定代理到 `ai-gateway-queue:18080`。
+当前 `spacegate-admin` 的 Nginx 由 `spacegate-admin-nginx` ConfigMap 挂载；更新该 ConfigMap 后必须 rollout `spacegate-admin` Deployment。`/ai-gateway` 固定代理到 `generic-queue:18080`。
 
 ## 9. 配置业务网关、路由和插件
 
@@ -348,8 +349,8 @@ kubectl get svc spacegate-admin -n spacegate
 
 - 默认 `kustomization.yaml` 复用既有 Gateway，运维需将 `httproute-ai.yaml.spec.parentRefs.name` 改成实际 Gateway 名称。
 - 仅在确认 `9993` 未被占用时，使用 `deploy/k8s/ai-gateway/production-with-dedicated-gateway/` overlay 创建 `Gateway/ai-gateway`。
-- `SgFilter/ai-gateway-queue` 只挂载到 `HTTPRoute/ai-api` 一次，避免双倍限流。
-- Wasm 固定读取 `file:///lib/spacegate/wasm/spacegate_plugin_ai_gateway_queue.wasm`，服务 cluster 固定为 `ai-gateway-queue:18080`。
+- `SgFilter/generic-queue` 只挂载到 `HTTPRoute/ai-api` 一次，避免双倍限流。
+- Wasm 固定读取 `file:///lib/spacegate/wasm/spacegate_plugin_ai_gateway_queue.wasm`，服务 cluster 固定为 `generic-queue:18080`。
 - `MCPRoute` / `HTTPSpaceroute` 的 status 子资源当前未实现控制器状态回写。请使用 Gateway、后端连通性和 SpaceGate 日志判断生效状态，不要仅依赖 Route status。
 
 ## 10. OTEL 和审计入库
@@ -410,7 +411,7 @@ kubectl get pods -n spacegate -o wide
 ```bash
 kubectl rollout status daemonset/spacegate -n spacegate --timeout=300s
 kubectl rollout status deployment/spacegate-admin -n spacegate --timeout=300s
-kubectl rollout status deployment/ai-gateway-queue -n spacegate --timeout=300s
+kubectl rollout status deployment/generic-queue -n spacegate --timeout=300s
 ```
 
 ### 11.3 配置资源
@@ -427,7 +428,7 @@ kubectl get wasmplugin -n spacegate
 ```bash
 kubectl run curl-ai-gateway-health --rm -i --restart=Never -n spacegate \
   --image=curlimages/curl:8.5.0 --quiet -- \
-  curl -sf http://ai-gateway-queue:18080/healthz
+  curl -sf http://generic-queue:18080/healthz
 ```
 
 ### 11.5 管理前端检查
@@ -446,7 +447,7 @@ http://127.0.0.1:9080/
 
 - 页面静态资源加载成功。
 - `/api` 能访问容器内 Admin Server。
-- `/ai-gateway` 能访问 `ai-gateway-queue` 管理接口。
+- `/ai-gateway` 能访问 `generic-queue` 管理接口。
 
 SpaceGate DaemonSet 完成首次部署或滚动升级后，手动刷新 Admin 进程内的原生插件属性缓存：
 
@@ -473,7 +474,7 @@ curl -fsS -b /tmp/spacegate-admin.cookie \
 先配置测试租户限流：
 
 ```bash
-kubectl port-forward -n spacegate svc/ai-gateway-queue 18080:18080
+kubectl port-forward -n spacegate svc/generic-queue 18080:18080
 
 curl -sf -X PUT http://127.0.0.1:18080/v1/admin/tenant-rate-limits \
   -H 'Content-Type: application/json' \
@@ -512,7 +513,7 @@ clickhouse-client --database otel --query "
 ### 12.1 常规升级顺序
 
 1. 构建并推送新版本镜像和 Wasm OCI 制品。
-2. 更新 `ai-gateway-queue` Deployment 使用的镜像。
+2. 更新 `generic-queue` Deployment 使用的镜像。
 3. 更新 `spacegate-admin` 镜像。
 4. 更新 SpaceGate DaemonSet 镜像。
 5. 更新 SgFilter 中的 Wasm `url` 和 `sha256`。
@@ -523,8 +524,8 @@ clickhouse-client --database otel --query "
 ### 12.2 更新镜像
 
 ```bash
-kubectl set image deployment/ai-gateway-queue \
-  ai-gateway-service="$AI_GATEWAY_SERVICE_IMAGE" \
+kubectl set image deployment/generic-queue \
+  gateway-service="$AI_GATEWAY_SERVICE_IMAGE" \
   -n spacegate
 
 kubectl set image deployment/spacegate-admin \
@@ -548,7 +549,7 @@ url: file:///lib/spacegate/wasm/spacegate_plugin_ai_gateway_queue.wasm
 
 
 ```yaml
-url: oci://<registry>/ai-gateway-queue:<new-version>
+url: oci://<registry>/generic-queue:<new-version>
 sha256: sha256:<new-digest>
 ```
 
@@ -565,7 +566,7 @@ kubectl apply -f <production-sgfilter.yaml>
 ### 13.1 回滚 Deployment
 
 ```bash
-kubectl rollout undo deployment/ai-gateway-queue -n spacegate
+kubectl rollout undo deployment/generic-queue -n spacegate
 kubectl rollout undo deployment/spacegate-admin -n spacegate
 ```
 
@@ -589,7 +590,7 @@ kubectl apply -f <previous-production-sgfilter.yaml>
 
 ```bash
 kubectl get pods -n spacegate
-kubectl get sgfilter ai-gateway-queue -n spacegate -o yaml
+kubectl get sgfilter generic-queue -n spacegate -o yaml
 curl -i http://<node-ip-or-lb>:9993/v1/chat/completions \
   -H 'X-RateLimit-Policy: abandon' \
   -H 'X-Tenant-Id: prod-smoke' \
@@ -630,10 +631,10 @@ curl -i http://<node-ip-or-lb>:9993/v1/chat/completions \
 | `spacegate/deploy/push-wasm-oci.sh` | Wasm OCI 发布脚本 |
 | `spacegate/resource/docker/spacegate-k8s/Dockerfile` | SpaceGate K8S 镜像构建参考 |
 | `spacegate/deploy/k8s/test-spacegate/otel-stack.yaml` | 测试 OTEL + ClickHouse 栈 |
-| `spacegate/deploy/k8s/ai-gateway/ai-gateway-service.yaml` | AI Gateway Service K8S 示例 |
+| `spacegate/deploy/k8s/ai-gateway/gateway-service.yaml` | AI Gateway Service K8S 示例 |
 | `spacegate/resource/kube-manifests/spacegate-admin-server.yaml` | SpaceGate Admin 合并镜像 K8S 示例 |
-| `spacegate/deploy/k8s/ai-gateway/sgfilter-ai-gateway-queue.yaml` | SgFilter 插件挂载示例 |
-| `spacegate/binary/ai-gateway-service/README.md` | AI Gateway Service 参数和接口说明 |
+| `spacegate/deploy/k8s/ai-gateway/sgfilter-generic-queue.yaml` | SgFilter 插件挂载示例 |
+| `spacegate/binary/gateway-service/README.md` | AI Gateway Service 参数和接口说明 |
 
 ## 16. 制品构建清单
 
@@ -649,7 +650,7 @@ cd /path/to/spacegate-workspace
 export WORKSPACE_ROOT="$PWD"
 export SPACEGATE_ROOT="$WORKSPACE_ROOT/spacegate"
 export ADMIN_FE_ROOT="$WORKSPACE_ROOT/spacegate-admin-fe"
-export HAI_HUB_ROOT="/path/to/hai-hub"
+export HUB_ROOT="/path/to/hai-hub"
 export ARTIFACT_DIR="$WORKSPACE_ROOT/image-artifacts"
 export SPACEGATE_ADMIN_CONFIG_DIR="$WORKSPACE_ROOT/spacegate-admin-config"
 
@@ -658,20 +659,20 @@ export REGISTRY="registry.example.com/spacegate"
 
 export SPACEGATE_IMAGE="${REGISTRY}/spacegate:${VERSION}"
 export SPACEGATE_ADMIN_IMAGE="${REGISTRY}/spacegate-admin:${VERSION}"
-export AI_GATEWAY_SERVICE_IMAGE="${REGISTRY}/ai-gateway-service:${VERSION}"
-export WASM_OCI_REF="${REGISTRY}/ai-gateway-queue:${VERSION}"
+export AI_GATEWAY_SERVICE_IMAGE="${REGISTRY}/gateway-service:${VERSION}"
+export WASM_OCI_REF="${REGISTRY}/generic-queue:${VERSION}"
 
 export ADMIN_NGINX_IMAGE="nginx:1.27-bookworm"
 
 # 示例值仅用于本地验证，生产必须替换。
-export ADMIN_JWT_KEY="c3BhY2VnYXRlLWFkbWluLWp3dC1zZWNyZXQ="
-export ADMIN_LOGIN_SK="admin-123456-change-me"
+export ADMIN_JWT_KEY="$(openssl rand -hex 32)"
+export ADMIN_LOGIN_SK="$(openssl rand -hex 32)"
 
-mkdir -p "$ARTIFACT_DIR" "$ARTIFACT_DIR/native-plugins" "$ARTIFACT_DIR/wasm" "$SPACEGATE_ADMIN_CONFIG_DIR"
+mkdir -p "$ARTIFACT_DIR" "$ARTIFACT_DIR/wasm" "$SPACEGATE_ADMIN_CONFIG_DIR"
 
 test -d "$SPACEGATE_ROOT"
 test -d "$ADMIN_FE_ROOT"
-test -d "$HAI_HUB_ROOT"
+test -d "$HUB_ROOT"
 ```
 
 制品目录：
@@ -685,8 +686,8 @@ spacegate-workspace/image-artifacts/
 该镜像同时内置：
 
 - SpaceGate 二进制：`/usr/local/bin/spacegate`
-- native 插件：`/lib/spacegate/plugins/hai_hub_spacegate_plugins.so`
-- `ai-gateway-queue` Wasm 插件：`/lib/spacegate/wasm/spacegate_plugin_ai_gateway_queue.wasm`
+- HAI 插件：静态链接到 `spacegate` 二进制
+- `generic-queue` Wasm 插件：`/lib/spacegate/wasm/spacegate_plugin_ai_gateway_queue.wasm`
 
 执行命令：
 
@@ -694,7 +695,7 @@ spacegate-workspace/image-artifacts/
 cd "$WORKSPACE_ROOT"
 
 docker build --progress=plain \
-  --build-context "hai_hub=$HAI_HUB_ROOT" \
+  --build-context "hai_hub=$HUB_ROOT" \
   -f "$SPACEGATE_ROOT/resource/docker/spacegate-k8s/Dockerfile" \
   -t "$SPACEGATE_IMAGE" \
   "$SPACEGATE_ROOT"
@@ -709,9 +710,9 @@ docker save "$SPACEGATE_IMAGE" \
 | --- | --- |
 | `spacegate-${VERSION}.tar` | `spacegate-workspace/image-artifacts/` |
 
-### 16.3 内置插件归档
+### 16.3 系统 Wasm 插件归档
 
-`hai-hub-spacegate-plugin` native 插件和 `ai-gateway-queue` Wasm 插件都由 SpaceGate 镜像构建过程生成并内置到镜像中。单独归档时，从已经构建好的 SpaceGate 镜像中复制出来，便于 U 盘离线交付和校验。
+HAI 插件已包含在网关二进制中，无须也不能作为单独 `.so` 归档。`generic-queue` Wasm 插件可以从已经构建好的 SpaceGate 镜像中复制出来，便于 U 盘离线交付和校验。
 
 执行命令：
 
@@ -719,13 +720,10 @@ docker save "$SPACEGATE_IMAGE" \
 cd "$WORKSPACE_ROOT"
 
 plugin_container_id="$(docker create "$SPACEGATE_IMAGE")"
-docker cp "$plugin_container_id:/lib/spacegate/plugins/hai_hub_spacegate_plugins.so" \
-  "$ARTIFACT_DIR/native-plugins/hai_hub_spacegate_plugins.so"
 docker cp "$plugin_container_id:/lib/spacegate/wasm/spacegate_plugin_ai_gateway_queue.wasm" \
   "$ARTIFACT_DIR/wasm/spacegate_plugin_ai_gateway_queue.wasm"
 docker rm -f "$plugin_container_id"
 
-test -f "$ARTIFACT_DIR/native-plugins/hai_hub_spacegate_plugins.so"
 test -f "$ARTIFACT_DIR/wasm/spacegate_plugin_ai_gateway_queue.wasm"
 ```
 
@@ -733,7 +731,6 @@ test -f "$ARTIFACT_DIR/wasm/spacegate_plugin_ai_gateway_queue.wasm"
 
 | 制品 | 放置目录 |
 | --- | --- |
-| `hai_hub_spacegate_plugins.so` | `spacegate-workspace/image-artifacts/native-plugins/` |
 | `spacegate_plugin_ai_gateway_queue.wasm` | `spacegate-workspace/image-artifacts/wasm/` |
 
 ### 16.4 SpaceGate Admin 合并镜像
@@ -801,7 +798,7 @@ nginx -g 'daemon off;'
 | `GATEWAY_CLASS_NAME` | K8s 模式建议显式设置 | `spacegate` | Admin 创建、查询、列出和监听的 `GatewayClass`；Spacegate 数据面也必须使用相同值；未设置时兼容默认值 `spacegate` |
 | `GATEWAY_INSTANCE` | 否 | `spacegate.spacegate` | 插件发现访问的 Spacegate DaemonSet，格式为 `<daemonset>[.<namespace>]`；未设置时先读取所选 `GatewayClass` 的 `app.kubernetes.io/instance` 标签，再回退到 `spacegate.spacegate` |
 | `RUST_LOG` | 否 | `info` | Rust 日志级别 |
-| `AI_GATEWAY_SERVICE_URL` | 否 | `http://ai-gateway-queue:18080` | 仅未挂载 Nginx ConfigMap 的本地 Docker 镜像使用；K8s 由 `spacegate-admin-nginx` ConfigMap 固定代理目标 |
+| `AI_GATEWAY_SERVICE_URL` | 否 | `http://generic-queue:18080` | 仅未挂载 Nginx ConfigMap 的本地 Docker 镜像使用；K8s 由 `spacegate-admin-nginx` ConfigMap 固定代理目标 |
 | `KEY` | 否 | `c3BhY2VnYXRlLWFkbWluLWp3dC1zZWNyZXQ=` | JWT 签名密钥，必须是 base64 字符串；设置后接口会校验 `Authorization: Bearer <jwt>` 或 `jwt` Cookie |
 | `SK` | 否 | `admin-123456-change-me` | 登录口令，设置后 `/auth/login` 会校验请求体中的 `sk` |
 
@@ -832,7 +829,7 @@ docker run --rm \
   -e GATEWAY_CLASS_NAME=spacegate \
   -e GATEWAY_INSTANCE=spacegate.spacegate \
   -e RUST_LOG=info \
-  -e AI_GATEWAY_SERVICE_URL=http://ai-gateway-queue:18080 \
+  -e AI_GATEWAY_SERVICE_URL=http://generic-queue:18080 \
   "$SPACEGATE_ADMIN_IMAGE"
 ```
 
@@ -847,7 +844,7 @@ docker run --rm \
   -e GATEWAY_CLASS_NAME=spacegate \
   -e GATEWAY_INSTANCE=spacegate.spacegate \
   -e RUST_LOG=info \
-  -e AI_GATEWAY_SERVICE_URL=http://ai-gateway-queue:18080 \
+  -e AI_GATEWAY_SERVICE_URL=http://generic-queue:18080 \
   -e KEY="$ADMIN_JWT_KEY" \
   -e SK="$ADMIN_LOGIN_SK" \
   "$SPACEGATE_ADMIN_IMAGE"
@@ -863,7 +860,7 @@ http://127.0.0.1:9080/
 
 - 本地 `file:/etc/spacegate` 模式需要挂载宿主机目录到容器内 `/etc/spacegate`，并且目录里必须存在 `config.json`；上面的 `rsync ... default-config/` 和 `-v "$SPACEGATE_ADMIN_CONFIG_DIR:/etc/spacegate"` 就是该初始化和挂载。
 - 如果没有初始化 `config.json`，访问 `/api/discovery/instance/health` 会返回 `500`，后端日志通常是 `No such file or directory (os error 2)`。
-- 未挂载 ConfigMap 时，`/ai-gateway` 会反代到 `AI_GATEWAY_SERVICE_URL`。本地 Docker 访问宿主机服务时通常使用 `http://host.docker.internal:18080`；K8s 使用 `spacegate-admin-nginx` ConfigMap 中的 `http://ai-gateway-queue:18080`。
+- 未挂载 ConfigMap 时，`/ai-gateway` 会反代到 `AI_GATEWAY_SERVICE_URL`。本地 Docker 访问宿主机服务时通常使用 `http://host.docker.internal:18080`；K8s 使用 `spacegate-admin-nginx` ConfigMap 中的 `http://generic-queue:18080`。
 - `k8s:spacegate` 模式需要容器运行环境能访问 Kubernetes API，并具备对应 RBAC；本地 `docker run` 需要挂载 kubeconfig，例如 `-v "$HOME/.kube:/root/.kube:ro"`。
 - 如果挂载 kubeconfig 后仍无法连接 Kubernetes API，检查 kubeconfig 里的 `clusters[].cluster.server`。如果它是 `https://127.0.0.1:<port>`，容器内的 `127.0.0.1` 指向容器自身，通常需要改成 Docker 可访问的宿主机地址，例如 `https://host.docker.internal:<port>`，或直接在 K8s Pod 内运行该镜像。
 - K8s 模式不需要 `/etc/spacegate/config.json` 这类 file backend 初始化数据；它读取 Kubernetes 资源。部署前必须先安装 Gateway API/SpaceGate CRD、`GatewayClass(spacegate)`、SpaceGate DaemonSet、ServiceAccount 和 RBAC。否则 `/api/discovery/instance/health` 会因为找不到 `GatewayClass` 或 SpaceGate 实例返回错误。
@@ -891,7 +888,7 @@ containers:
       - name: RUST_LOG
         value: info
       - name: AI_GATEWAY_SERVICE_URL
-        value: http://ai-gateway-queue:18080
+        value: http://generic-queue:18080
 ```
 
 ### 16.5 AI Gateway Service 镜像
@@ -902,19 +899,19 @@ containers:
 cd "$WORKSPACE_ROOT"
 
 docker build --progress=plain \
-  -f "$SPACEGATE_ROOT/resource/docker/ai-gateway-service/Dockerfile" \
+  -f "$SPACEGATE_ROOT/resource/docker/gateway-service/Dockerfile" \
   -t "$AI_GATEWAY_SERVICE_IMAGE" \
   "$SPACEGATE_ROOT"
 
 docker save "$AI_GATEWAY_SERVICE_IMAGE" \
-  -o "$ARTIFACT_DIR/ai-gateway-service-${VERSION}.tar"
+  -o "$ARTIFACT_DIR/gateway-service-${VERSION}.tar"
 ```
 
 生成制品：
 
 | 制品 | 放置目录 |
 | --- | --- |
-| `ai-gateway-service-${VERSION}.tar` | `spacegate-workspace/image-artifacts/` |
+| `gateway-service-${VERSION}.tar` | `spacegate-workspace/image-artifacts/` |
 
 ### 16.6 可选 Wasm OCI Artifact
 
@@ -973,7 +970,6 @@ cd "$WORKSPACE_ROOT"
 
 shasum -a 256 \
   "$ARTIFACT_DIR"/*.tar \
-  "$ARTIFACT_DIR/native-plugins"/*.so \
   "$ARTIFACT_DIR/wasm"/*.wasm \
   > "$ARTIFACT_DIR/SHA256SUMS"
 
@@ -982,7 +978,6 @@ VERSION=${VERSION}
 SPACEGATE_IMAGE=${SPACEGATE_IMAGE}
 SPACEGATE_ADMIN_IMAGE=${SPACEGATE_ADMIN_IMAGE}
 AI_GATEWAY_SERVICE_IMAGE=${AI_GATEWAY_SERVICE_IMAGE}
-HAI_PLUGIN_ARTIFACT=native-plugins/hai_hub_spacegate_plugins.so
 WASM_ARTIFACT=wasm/spacegate_plugin_ai_gateway_queue.wasm
 WASM_SOURCE_IN_IMAGE_PATH=/lib/spacegate/wasm/spacegate_plugin_ai_gateway_queue.wasm
 WASM_SYSTEM_IMAGE_PATH=/lib/spacegate/wasm/spacegate_plugin_ai_gateway_queue.wasm
@@ -1006,8 +1001,7 @@ cat "$ARTIFACT_DIR/IMAGES.txt"
 spacegate-workspace/image-artifacts/
   spacegate-<version>.tar
   spacegate-admin-<version>.tar
-  ai-gateway-service-<version>.tar
-  native-plugins/hai_hub_spacegate_plugins.so
+  gateway-service-<version>.tar
   wasm/spacegate_plugin_ai_gateway_queue.wasm
   wasm/spacegate_plugin_ai_gateway_queue-<version>.wasm  # 可选，执行 16.6 后生成
   WASM-OCI.txt                                           # 可选，执行 16.6 后生成
