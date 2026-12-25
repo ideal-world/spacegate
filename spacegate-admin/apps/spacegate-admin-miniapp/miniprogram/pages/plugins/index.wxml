@@ -1,0 +1,218 @@
+<view class="page">
+  <view class="header">
+    <view>
+      <view class="title">{{labels.mini_nav_plugins}}</view>
+      <view class="subtitle">{{labels.mini_label_version}}：{{version}}</view>
+    </view>
+    <view class="row">
+      <view class="btn btn-ghost" bindtap="onBack">{{labels.mini_back}}</view>
+      <view class="btn btn-ghost" bindtap="onRefresh">{{labels.mini_button_refresh}}</view>
+    </view>
+  </view>
+
+  <view wx:if="{{error}}" class="card error">{{error}}</view>
+  <view wx:if="{{openedFromBinding}}" class="card hint">{{labels.mini_plugin_shared_config_hint}}</view>
+
+  <view class="card">
+    <view class="row">
+      <view class="item-title">{{labels.mini_nav_plugins}}</view>
+      <view class="row">
+        <view class="btn" bindtap="onStartCreateWasm">{{labels.mini_add_custom_wasm}}</view>
+        <view class="btn btn-primary" bindtap="onStartCreate">{{labels.mini_button_create}}</view>
+      </view>
+    </view>
+    <view class="row filter-row">
+      <input class="input filter-input" value="{{filterCode}}" bindinput="onFilterInput" placeholder="{{labels.mini_search_plugin_code}}" />
+      <view class="btn" bindtap="load">{{labels.mini_button_refresh}}</view>
+    </view>
+    <view wx:if="{{visibleWasmCards.length}}" class="field">
+      <view class="item-title">{{labels.mini_wasm_plugin_card_title}}<text wx:if="{{wasmGatewayName}}"> · {{wasmGatewayName}}</text></view>
+      <view wx:for="{{visibleWasmCards}}" wx:key="idJson" class="list-item">
+        <view class="row">
+          <view class="item-title">{{item.title}}</view>
+          <view class="row">
+            <switch checked="{{item.enabled}}" disabled="{{!wasmGatewayAvailable || wasmToggleIndex >= 0}}" data-index="{{index}}" bindchange="onWasmGatewayToggle" />
+            <view class="btn" data-index="{{index}}" bindtap="onEditWasmCard">{{labels.mini_button_edit}}</view>
+          </view>
+        </view>
+        <view class="item-meta">{{item.description}} · {{labels.mini_wasm_priority}} {{item.priority}}</view>
+        <view class="muted hint">{{labels.mini_wasm_priority_hint}}</view>
+      </view>
+      <view wx:if="{{!wasmGatewayAvailable}}" class="muted hint">{{labels.mini_wasm_gateway_enable_required}}</view>
+      <view wx:if="{{wasmGatewayHint}}" class="hint">
+        <text>{{wasmGatewayHint}}</text>
+        <view class="btn btn-small" bindtap="onOpenInstances">{{labels.mini_nav_instances}}</view>
+      </view>
+    </view>
+    <view wx:if="{{visiblePluginRows.length}}">
+      <view wx:for="{{visiblePluginRows}}" wx:key="idJson" class="list-item">
+        <view class="row">
+          <view class="item-title">{{item.label}}</view>
+          <view class="btn" data-index="{{index}}" bindtap="onSelectPlugin">{{labels.mini_button_edit}}</view>
+        </view>
+        <view wx:if="{{item.displayName}}" class="item-meta">{{item.displayName}}</view>
+        <view class="item-meta">{{item.preview}}</view>
+      </view>
+    </view>
+    <view wx:if="{{!visiblePluginRows.length && !visibleWasmCards.length}}" class="muted">{{labels.mini_empty}}</view>
+    <view wx:if="{{visiblePluginAttributes.length}}" class="field">
+      <view class="item-title">{{labels.mini_plugin_metadata}}</view>
+      <view wx:for="{{visiblePluginAttributes}}" wx:key="code" class="list-item">
+        <view class="row"><text class="item-title">{{item.title}}</text><text class="muted">{{item.code}}<text wx:if="{{item.version}}"> · {{labels.mini_plugin_version}} {{item.version}}</text></text></view>
+        <view wx:if="{{item.description}}" class="item-meta">{{item.description}}</view>
+        <view wx:if="{{item.authors}}" class="item-meta">{{labels.mini_plugin_authors}}：{{item.authors}}</view>
+        <view wx:if="{{item.homepage}}" class="item-meta row"><text selectable="true">{{labels.mini_plugin_homepage}}：{{item.homepage}}</text><view class="btn" data-url="{{item.homepage}}" bindtap="onCopyPluginLink">{{labels.mini_json_copy}}</view></view>
+        <view wx:if="{{item.repository}}" class="item-meta row"><text selectable="true">{{labels.mini_plugin_repository}}：{{item.repository}}</text><view class="btn" data-url="{{item.repository}}" bindtap="onCopyPluginLink">{{labels.mini_json_copy}}</view></view>
+      </view>
+    </view>
+    <view wx:if="{{catalog.length}}" class="toolbar catalog">
+      <view wx:for="{{catalog}}" wx:key="*this" class="chip" data-index="{{index}}" bindtap="onCatalogTap">{{item}}</view>
+    </view>
+  </view>
+
+  <view wx:if="{{wasmDefinitionMode}}" class="card">
+    <view class="item-title">{{createMode ? labels.mini_add_custom_wasm : labels.mini_button_edit}}</view>
+    <view class="toolbar catalog wasm-tabs">
+      <view wx:for="{{wasmTabs}}" wx:key="id" class="chip {{wasmActiveTab === item.id ? 'chip-ok' : ''}}" data-index="{{index}}" bindtap="onWasmTab">{{item.label}}</view>
+    </view>
+
+    <view wx:if="{{wasmActiveTab === 'definition'}}">
+      <view class="field">
+        <text class="label">{{labels.mini_label_name}}</text>
+        <input class="input" disabled="{{!createMode}}" value="{{wasmDraft.instanceName}}" data-field="instanceName" bindinput="onWasmDraftInput" placeholder="custom-authz" />
+        <view class="muted hint">{{labels.mini_wasm_name_hint}}</view>
+      </view>
+      <view class="field"><text class="label">{{labels.mini_label_display_name}}</text><input class="input" value="{{wasmDraft.displayName}}" data-field="displayName" bindinput="onWasmDraftInput" /></view>
+      <view class="field"><text class="label">{{labels.mini_wasm_description}}</text><textarea class="textarea" value="{{wasmDraft.description}}" data-field="description" bindinput="onWasmDraftInput" maxlength="-1" /></view>
+      <view class="field"><text class="label">{{labels.mini_label_image_url}}</text><input class="input" value="{{wasmDraft.imageUrl}}" data-field="imageUrl" bindinput="onWasmDraftInput" placeholder="oci://registry.example/plugin:v1" /></view>
+      <view class="field"><text class="label">{{labels.mini_label_schema_path}}</text><input class="input" value="{{wasmDraft.schemaPath}}" data-field="schemaPath" bindinput="onWasmDraftInput" placeholder="schema.json" /></view>
+      <view class="field"><text class="label">{{labels.mini_wasm_phase}}</text><picker range="{{wasmPhases}}" value="{{wasmPhaseIndex}}" bindchange="onWasmPhaseChange"><view class="picker">{{wasmDraft.phase}}</view></picker></view>
+      <view class="field"><text class="label">{{labels.mini_wasm_priority}}</text><input class="input" type="number" min="-100000" max="100000" value="{{wasmDraft.priority}}" data-field="priority" bindinput="onWasmDraftInput" /></view>
+      <view class="field"><text class="label">{{labels.mini_wasm_pull_policy}}</text><picker range="{{wasmPullPolicies}}" value="{{wasmPolicyIndex}}" bindchange="onWasmPolicyChange"><view class="picker">{{wasmDraft.imagePullPolicy}}</view></picker></view>
+      <view class="field"><text class="label">{{labels.mini_wasm_pull_secret}}</text><input class="input" value="{{wasmDraft.imagePullSecret}}" data-field="imagePullSecret" bindinput="onWasmDraftInput" /></view>
+      <view class="field"><text class="label">{{labels.mini_wasm_sha256}}</text><input class="input" value="{{wasmDraft.sha256}}" data-field="sha256" bindinput="onWasmDraftInput" placeholder="sha256:<hex>" /></view>
+      <view class="field"><text class="label">{{labels.mini_wasm_plugin_name}}</text><input class="input" value="{{wasmDraft.pluginName}}" data-field="pluginName" bindinput="onWasmDraftInput" /></view>
+      <view class="field"><text class="label">{{labels.mini_wasm_fail_strategy}}</text><picker range="{{wasmFailStrategies}}" value="{{wasmFailStrategyIndex}}" bindchange="onWasmFailStrategyChange"><view class="picker">{{wasmDraft.failStrategy}}</view></picker></view>
+    </view>
+
+    <view wx:elif="{{wasmActiveTab === 'default'}}">
+      <view class="field"><text class="label">{{labels.mini_wasm_default_disabled}}</text><switch checked="{{wasmDraft.defaultConfigDisabled}}" data-field="defaultConfigDisabled" bindchange="onWasmDraftSwitch" /></view>
+      <view class="field"><text class="label">{{labels.mini_wasm_default_config}}</text><textarea class="textarea textarea-tall" disabled="{{wasmDraft.defaultConfigDisabled}}" value="{{wasmDraft.defaultConfigText}}" data-field="defaultConfigText" bindinput="onWasmDraftInput" maxlength="-1" /></view>
+    </view>
+
+    <view wx:elif="{{wasmActiveTab === 'rules'}}">
+      <view class="field"><text class="label">{{labels.mini_wasm_match_rules}}</text><textarea class="textarea textarea-tall" value="{{wasmDraft.matchRulesText}}" data-field="matchRulesText" bindinput="onWasmDraftInput" maxlength="-1" placeholder="[]" /></view>
+    </view>
+
+    <view wx:elif="{{wasmActiveTab === 'advanced'}}">
+      <view class="field"><text class="label">{{labels.mini_wasm_plugin_root_id}}</text><input class="input" value="{{wasmDraft.pluginRootId}}" data-field="pluginRootId" bindinput="onWasmDraftInput" /></view>
+      <view class="field"><text class="label">{{labels.mini_wasm_plugin_vm_id}}</text><input class="input" value="{{wasmDraft.pluginVmId}}" data-field="pluginVmId" bindinput="onWasmDraftInput" /></view>
+      <view class="field"><text class="label">{{labels.mini_wasm_module_cache_key}}</text><input class="input" value="{{wasmDraft.moduleCacheKey}}" data-field="moduleCacheKey" bindinput="onWasmDraftInput" /></view>
+      <view class="field"><text class="label">{{labels.mini_wasm_use_cache}}</text><switch checked="{{wasmDraft.useCache}}" data-field="useCache" bindchange="onWasmDraftSwitch" /></view>
+      <view class="field"><text class="label">{{labels.mini_wasm_vm_pool_size}}</text><input class="input" type="number" min="1" max="64" value="{{wasmDraft.vmPoolSize}}" data-field="vmPoolSize" bindinput="onWasmDraftInput" /></view>
+      <view class="field"><text class="label">{{labels.mini_wasm_wait_vm_pool_size}}</text><input class="input" type="number" min="0" max="64" value="{{wasmDraft.waitVmPoolSize}}" data-field="waitVmPoolSize" bindinput="onWasmDraftInput" /></view>
+      <view class="field"><text class="label">{{labels.mini_wasm_clusters}}</text><textarea class="textarea" value="{{wasmDraft.clustersText}}" data-field="clustersText" bindinput="onWasmDraftInput" maxlength="-1" placeholder="{}" /></view>
+      <view class="field"><text class="label">{{labels.mini_wasm_limits}}</text><textarea class="textarea" value="{{wasmDraft.limitsText}}" data-field="limitsText" bindinput="onWasmDraftInput" maxlength="-1" placeholder="{}" /></view>
+    </view>
+
+    <view wx:elif="{{wasmActiveTab === 'oci'}}">
+      <view class="field"><text class="label">{{labels.mini_wasm_registry}}</text><input class="input" value="{{wasmDraft.ociRegistry}}" data-field="ociRegistry" bindinput="onWasmDraftInput" /></view>
+      <view class="field"><text class="label">{{labels.mini_wasm_username}}</text><input class="input" value="{{wasmDraft.ociUsername}}" data-field="ociUsername" bindinput="onWasmDraftInput" /></view>
+      <view class="field"><text class="label">{{labels.mini_wasm_password}}</text><input class="input" password value="{{wasmDraft.ociPassword}}" data-field="ociPassword" bindinput="onWasmDraftInput" /></view>
+      <view class="field"><text class="label">{{labels.mini_wasm_bearer_token}}</text><input class="input" password value="{{wasmDraft.ociBearerToken}}" data-field="ociBearerToken" bindinput="onWasmDraftInput" /></view>
+      <view class="field"><text class="label">{{labels.mini_wasm_identity_token}}</text><input class="input" password value="{{wasmDraft.ociIdentityToken}}" data-field="ociIdentityToken" bindinput="onWasmDraftInput" /></view>
+    </view>
+
+    <view wx:elif="{{wasmActiveTab === 'http'}}">
+      <view wx:for="{{wasmDraft.httpHeaders}}" wx:key="name" class="field">
+        <input class="input" value="{{item.name}}" data-index="{{index}}" data-field="name" bindinput="onWasmHeaderInput" placeholder="{{labels.mini_wasm_header_name}}" />
+        <input class="input" password value="{{item.value}}" data-index="{{index}}" data-field="value" bindinput="onWasmHeaderInput" placeholder="{{labels.mini_wasm_header_value}}" />
+        <view class="btn btn-danger" data-index="{{index}}" bindtap="onRemoveWasmHeader">{{labels.mini_wasm_remove_header}}</view>
+      </view>
+      <view class="btn" bindtap="onAddWasmHeader">{{labels.mini_wasm_add_header}}</view>
+    </view>
+
+    <view class="toolbar">
+      <view class="btn" bindtap="onWasmDefinitionPreview">{{labels.mini_button_preview}}</view>
+      <view wx:if="{{editingIdJson}}" class="btn btn-danger" bindtap="onDelete">{{labels.mini_button_delete}}</view>
+      <button class="btn btn-primary" loading="{{saving}}" disabled="{{saving || versionUncertain}}" bindtap="onSave">{{labels.mini_button_save}}</button>
+    </view>
+    <view wx:if="{{versionUncertain}}" class="muted hint">{{labels.mini_wasm_write_uncertain}}</view>
+    <view wx:if="{{wasmSavedHint}}" class="muted hint">{{wasmSavedHint}}</view>
+    <view wx:if="{{previewJson}}" class="result-block"><view class="label">Wasm schema</view><view class="pre">{{previewJson}}</view></view>
+  </view>
+
+  <view wx:if="{{!wasmDefinitionMode}}" class="card">
+    <view class="item-title">{{labels.mini_section_plugin_editor}}</view>
+
+    <view class="field">
+      <text class="label">{{labels.mini_label_kind}}</text>
+      <picker disabled="{{!createMode}}" range="{{kinds}}" range-key="label" value="{{kindIndex}}" bindchange="onKindChange">
+        <view class="picker">{{kinds[kindIndex].label}}</view>
+      </picker>
+      <view wx:if="{{kindIndex === 2}}" class="muted hint">{{labels.mini_plugin_mono_hint}}</view>
+    </view>
+
+    <view class="field">
+      <text class="label">{{labels.mini_label_code}}</text>
+      <input disabled="{{!createMode}}" class="input" value="{{code}}" bindinput="onCodeInput" placeholder="wasm" />
+    </view>
+
+    <view wx:if="{{kindIndex === 0}}" class="field">
+      <text class="label">{{labels.mini_label_name}}</text>
+      <input disabled="{{!createMode}}" class="input" value="{{name}}" bindinput="onNameInput" placeholder="instance-name" />
+      <view class="muted hint">{{labels.mini_plugin_instance_name_hint}}</view>
+    </view>
+    <view wx:elif="{{kindIndex === 1}}" class="field">
+      <text class="label">{{labels.mini_label_uid}}</text>
+      <input disabled="{{!createMode}}" class="input" value="{{uid}}" bindinput="onUidInput" placeholder="uid" />
+    </view>
+
+    <view class="field">
+      <text class="label">{{labels.mini_label_display_name}}</text>
+      <input class="input" value="{{displayName}}" bindinput="onDisplayNameInput" placeholder="" />
+    </view>
+    <view class="muted hint">{{labels.mini_plugin_display_name_shared_hint}}</view>
+
+    <view class="field">
+      <text class="label">{{labels.mini_label_spec}}</text>
+      <view wx:if="{{specFields.length && (!specHasSecrets || showAdvancedJson)}}" class="schema-fields">
+        <view wx:for="{{specFields}}" wx:key="key" class="field">
+          <text class="label">{{item.label}}{{item.required ? ' *' : ''}}</text>
+          <view wx:if="{{item.description}}" class="muted hint">{{item.description}}</view>
+          <switch wx:if="{{item.kind === 'boolean'}}" checked="{{item.checked}}" data-index="{{index}}" bindchange="onSpecFieldSwitch" />
+          <picker wx:elif="{{item.kind === 'enum'}}" range="{{item.options}}" range-key="label" value="{{item.selectedIndex}}" data-index="{{index}}" bindchange="onSpecFieldEnumChange">
+            <view class="input">{{item.options[item.selectedIndex].label}}</view>
+          </picker>
+          <textarea wx:elif="{{item.kind === 'json'}}" class="textarea" value="{{item.text}}" placeholder="{{item.description}}" data-index="{{index}}" bindinput="onSpecFieldInput" maxlength="-1" />
+          <input wx:else class="input" type="{{item.kind === 'number' || item.kind === 'integer' ? 'digit' : 'text'}}" value="{{item.text}}" placeholder="{{item.description}}" data-index="{{index}}" bindinput="onSpecFieldInput" />
+        </view>
+      </view>
+      <view class="muted hint" wx:if="{{specSchema && !specFields.length}}">{{labels.mini_schema}}</view>
+      <view wx:if="{{specHasSecrets && !showAdvancedJson}}" class="muted hint">{{labels.mini_sensitive_config_hint}}</view>
+      <view class="btn btn-small" wx:if="{{specSchema || specHasSecrets}}" bindtap="onToggleAdvancedJson">{{showAdvancedJson ? labels.mini_hide_advanced_json : labels.mini_show_advanced_json}}</view>
+      <textarea wx:if="{{(!specSchema && !specHasSecrets) || showAdvancedJson}}" class="textarea textarea-tall" value="{{specJson}}" bindinput="onSpecInput" maxlength="-1" />
+      <view class="muted hint">{{labels.mini_spec_hint}}</view>
+    </view>
+
+    <view class="toolbar">
+      <view class="btn" bindtap="onSchema">{{schemaLoading ? labels.mini_loading : labels.mini_button_view_schema}}</view>
+      <view wx:if="{{schemaExampleJson}}" class="btn" bindtap="onApplySchemaExample">{{labels.mini_schema_example_apply}}</view>
+      <view wx:if="{{schemaExampleJson}}" class="btn" bindtap="onCopySchemaExample">{{labels.mini_schema_example_copy}}</view>
+      <view class="btn" bindtap="onWasmSchema">{{labels.mini_button_wasm_schema}}</view>
+      <view wx:if="{{editingIdJson}}" class="btn btn-danger" bindtap="onDelete">{{labels.mini_button_delete}}</view>
+      <button class="btn btn-primary" loading="{{saving}}" disabled="{{saving || versionUncertain}}" bindtap="onSave">{{labels.mini_button_save}}</button>
+    </view>
+
+    <view wx:if="{{schemaJson}}" class="result-block">
+      <view class="label">{{labels.mini_schema}}</view>
+      <view class="pre">{{schemaJson}}</view>
+    </view>
+    <view wx:if="{{wasmJson}}" class="result-block">
+      <view class="label">Wasm Schema</view>
+      <view class="pre">{{wasmJson}}</view>
+    </view>
+  </view>
+
+  <view class="footer-space" ></view>
+</view>

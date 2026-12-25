@@ -1,0 +1,139 @@
+<view class="page">
+  <view class="header">
+    <view>
+      <view class="title">{{labels.mini_nav_gateways}}</view>
+      <view class="subtitle">{{labels.mini_label_version}}：{{version}}</view>
+    </view>
+    <view class="row">
+      <view class="btn btn-ghost" bindtap="onBack">{{labels.mini_back}}</view>
+      <view class="btn btn-ghost" bindtap="onRefresh">{{labels.mini_button_refresh}}</view>
+    </view>
+  </view>
+
+  <view wx:if="{{error}}" class="card error">{{error}}</view>
+
+  <view class="card">
+    <view class="row">
+      <view class="item-title">{{labels.mini_section_gateway}}</view>
+      <view class="btn btn-primary" bindtap="onStartCreate">{{labels.mini_button_create}}</view>
+    </view>
+    <view wx:if="{{gatewayNames.length}}" class="field gateway-picker">
+      <picker range="{{gatewayNames}}" value="{{gatewayIndex}}" bindchange="onGatewayChange">
+        <view class="picker">{{currentGateway || labels.mini_select_gateway}}</view>
+      </picker>
+    </view>
+    <view wx:if="{{gatewayNames.length}}" class="toolbar list-toolbar">
+      <view
+        wx:for="{{gatewayNames}}"
+        wx:key="*this"
+        class="btn {{item === editingName ? 'btn-primary' : ''}}"
+        data-name="{{item}}"
+        bindtap="onSelectGateway"
+      >
+        {{item}}
+      </view>
+    </view>
+    <view wx:else class="muted">{{labels.mini_empty}}</view>
+  </view>
+
+  <view class="card">
+    <view class="field">
+      <text class="label">{{labels.mini_label_name}}</text>
+      <input class="input" disabled="{{!createMode || wasmGatewayNameLocked}}" value="{{name}}" bindinput="onNameInput" placeholder="prod-gateway" />
+      <view wx:if="{{createMode && wasmGatewayNameLocked}}" class="muted hint">{{labels.wasm_gateway_name_locked}}</view>
+    </view>
+
+    <view class="field">
+      <view class="row"><text class="label">{{labels.gateway_listeners}}</text><view class="btn" bindtap="onAddListener">{{labels.add}}</view></view>
+      <view wx:if="{{listenerRows.length === 0}}" class="muted">{{labels.gateway_no_listener}}</view>
+      <view wx:for="{{listenerRows}}" wx:key="key" class="card listener-card">
+        <view class="row"><text class="item-title">{{item.name || labels.gateway_listeners}}</text><view class="btn btn-danger" data-index="{{index}}" bindtap="onRemoveListener">{{labels.remove}}</view></view>
+        <view class="field"><text class="label">{{labels.gateway_listener_name}}</text><input class="input" value="{{item.name}}" data-index="{{index}}" data-field="name" bindinput="onListenerInput" /></view>
+        <view class="field"><text class="label">{{labels.gateway_listener_ip}}</text><input class="input" value="{{item.ip}}" data-index="{{index}}" data-field="ip" bindinput="onListenerInput" placeholder="0.0.0.0" /></view>
+        <view class="field"><text class="label">{{labels.gateway_listener_port}}</text><input class="input" type="number" value="{{item.port}}" data-index="{{index}}" data-field="port" bindinput="onListenerInput" /></view>
+        <view class="field"><text class="label">{{labels.gateway_listener_hostname}}</text><input class="input" value="{{item.hostname}}" data-index="{{index}}" data-field="hostname" bindinput="onListenerInput" /></view>
+        <view class="field"><text class="label">{{labels.gateway_listener_protocol}}</text><picker range="{{listenerProtocolOptions}}" value="{{item.protocol === 'https' ? 1 : 0}}" data-index="{{index}}" bindchange="onListenerProtocolChange"><view class="picker">{{item.protocol}}</view></picker></view>
+        <view wx:if="{{item.protocol === 'https'}}">
+          <view class="field"><text class="label">{{labels.gateway_tls_mode}}</text><picker range="{{listenerTlsModeOptions}}" value="{{item.tlsMode === 'Passthrough' ? 1 : 0}}" data-index="{{index}}" bindchange="onListenerTlsModeChange"><view class="picker">{{item.tlsMode}}</view></picker></view>
+          <view class="field"><text class="label">{{labels.gateway_tls_cert}}</text><textarea class="textarea" value="{{item.cert}}" data-index="{{index}}" data-field="cert" bindinput="onListenerInput" /></view>
+          <view class="field"><text class="label">{{labels.gateway_tls_key}}</text><textarea class="textarea" value="{{item.privateKey}}" data-index="{{index}}" data-field="privateKey" bindinput="onListenerInput" /></view>
+          <view class="field"><text class="label">{{labels.gateway_tls_http2}}</text><switch checked="{{item.http2}}" data-index="{{index}}" bindchange="onListenerHttp2Change" /></view>
+        </view>
+      </view>
+    </view>
+    <view class="field">
+      <view class="row"><text class="label">{{labels.mini_label_plugins}}</text><view class="row"><picker wx:if="{{pluginOptions.length}}" range="{{pluginOptions}}" range-key="label" bindchange="onAddPlugin"><view class="btn">{{labels.add}}</view></picker><picker wx:if="{{wasmDefinitionOptions.length}}" range="{{wasmDefinitionOptions}}" range-key="label" bindchange="onAddGatewayWasm"><view class="btn">{{labels.route_wasm_bind}}</view></picker></view></view>
+      <view wx:for="{{pluginRows}}" wx:key="index" class="field plugin-binding-row">
+        <text class="label">{{item.label}}</text>
+        <text wx:if="{{item.missing}}" class="error">{{labels.mini_route_plugin_missing}}</text>
+        <view class="row">
+          <view wx:if="{{!item.missing}}" class="btn" data-index="{{index}}" bindtap="onEditPluginInstance">{{labels.mini_plugin_instance_edit}}</view><view wx:if="{{item.isWasm}}" class="btn" data-index="{{index}}" bindtap="onEditGatewayWasm">{{labels.mini_button_edit}}</view>
+          <text class="muted">{{labels.binding_priority}}</text>
+          <input class="input priority-input" type="number" min="-2147483648" max="2147483647" value="{{item.priority}}" data-index="{{index}}" bindinput="onBindingPriorityInput" />
+          <view class="btn" data-index="{{index}}" data-delta="-1" bindtap="onMoveBinding">{{labels.move_up}}</view>
+          <view class="btn" data-index="{{index}}" data-delta="1" bindtap="onMoveBinding">{{labels.move_down}}</view>
+          <view class="btn btn-danger" data-index="{{index}}" bindtap="onRemoveBinding">{{labels.remove}}</view>
+        </view>
+      </view>
+      <view wx:if="{{!pluginRows.length}}" class="muted">{{labels.mini_empty}}</view>
+    </view>
+
+    <view class="field">
+      <view class="row"><text class="label">{{labels.mini_gateway_settings}}</text><view class="row"><view class="btn" bindtap="onPasteJson">{{labels.mini_json_paste}}</view><view class="btn" bindtap="onCopyJson">{{labels.mini_json_copy}}</view><view class="btn" bindtap="onToggleAdvancedJson">{{labels.mini_json_advanced}}</view></view></view>
+      <view wx:for="{{gatewayFields}}" wx:key="key" wx:if="{{item.visible}}" class="field">
+        <text class="label">{{item.label}}</text>
+        <picker wx:if="{{item.kind === 'enum'}}" range="{{item.options}}" range-key="label" value="{{item.selectedIndex}}" data-index="{{index}}" bindchange="onGatewayFieldEnumChange"><view class="picker">{{item.text || labels.none}}</view></picker>
+        <switch wx:elif="{{item.kind === 'boolean'}}" checked="{{item.checked}}" data-index="{{index}}" bindchange="onGatewayFieldBooleanChange" />
+        <textarea wx:elif="{{item.kind === 'json'}}" class="textarea" value="{{item.text}}" data-index="{{index}}" bindinput="onGatewayFieldInput" maxlength="-1" />
+        <input wx:else class="input" type="{{item.kind === 'number' || item.kind === 'integer' ? 'digit' : 'text'}}" value="{{item.text}}" data-index="{{index}}" bindinput="onGatewayFieldInput" />
+      </view>
+      <view wx:if="{{showAdvancedJson}}">
+        <text class="label">{{labels.mini_label_json}}</text>
+        <textarea class="textarea textarea-tall" value="{{gatewayJson}}" bindinput="onJsonInput" auto-height="{{false}}" maxlength="-1"></textarea>
+      </view>
+    </view>
+
+    <view class="row">
+      <view class="muted">{{labels.mini_label_version}}：{{version}}</view>
+      <view class="row">
+        <view wx:if="{{editingName}}" class="btn btn-danger" bindtap="onDelete">{{labels.mini_button_delete}}</view>
+        <button class="btn btn-primary" loading="{{saving}}" disabled="{{saving}}" bindtap="onSave">{{labels.mini_button_save}}</button>
+      </view>
+    </view>
+  </view>
+  <view wx:if="{{wasmBindingOpen}}" class="modal-mask">
+    <view class="card wasm-binding-card">
+      <view class="row"><text class="item-title">{{labels.route_wasm_bind}}</text><view class="btn" bindtap="closeWasmBinding">{{labels.cancel}}</view></view>
+      <view wx:if="{{wasmBindingLoading}}" class="muted hint">{{labels.mini_loading}}</view>
+      <block wx:else>
+        <view class="field"><text class="label">{{labels.route_wasm_binding_config}}</text><text>{{wasmDefinitionOptions[wasmBindingDefinitionIndex].label}}</text></view>
+        <view class="field"><text class="label">{{labels.route_wasm_binding_name}}</text><input class="input" value="{{wasmBindingDisplayName}}" bindinput="onWasmBindingDisplayNameInput" /></view>
+        <view class="muted hint">{{labels.route_wasm_binding_shared_hint}}</view>
+        <view class="muted hint">{{labels.mini_binding_priority_hint}}</view>
+        <view class="field"><text class="label">{{labels.route_wasm_binding_mode}}</text><picker range="{{wasmBindingModeOptions}}" range-key="label" value="{{wasmBindingModeIndex}}" disabled="{{wasmBindingSaving || wasmBindingLoading || wasmBindingError}}" bindchange="onWasmBindingModeChange"><view class="picker">{{wasmBindingModeOptions[wasmBindingModeIndex].label}}</view></picker></view>
+        <view wx:if="{{wasmBindingSchemaError}}" class="error">{{labels.route_wasm_schema_failed}} {{wasmBindingSchemaError}}</view>
+        <view wx:if="{{wasmBindingMode === 'default'}}" class="muted hint">{{labels.route_wasm_binding_default_hint}}</view>
+        <view wx:elif="{{wasmBindingConfigEditable && wasmBindingMode !== 'json' && wasmBindingMode !== 'yaml' && wasmBindingMode !== 'xml' && wasmBindingFields.length}}">
+          <view wx:for="{{wasmBindingFields}}" wx:for-item="field" wx:key="key" class="field">
+            <block wx:if="{{field.kind === 'array'}}">
+              <view class="row"><text class="label">{{field.label}}{{field.required ? ' *' : ''}}</text><view class="btn" data-field-key="{{field.key}}" bindtap="onWasmBindingArrayAdd">{{labels.add}}</view></view>
+              <view wx:for="{{field.items}}" wx:for-item="arrayIndex" wx:key="*this" class="row"><text class="muted">{{field.label}}[{{arrayIndex + 1}}]</text><view class="btn btn-danger" data-field-key="{{field.key}}" data-array-index="{{arrayIndex}}" bindtap="onWasmBindingArrayRemove">{{labels.remove}}</view></view>
+            </block>
+            <block wx:else>
+              <text class="label">{{field.label}}{{field.required ? ' *' : ''}}</text>
+              <switch wx:if="{{field.kind === 'boolean'}}" checked="{{field.checked}}" data-field-key="{{field.key}}" bindchange="onWasmBindingFieldInput" />
+              <picker wx:elif="{{field.kind === 'enum'}}" range="{{field.options}}" range-key="label" value="{{field.selectedIndex}}" data-field-key="{{field.key}}" bindchange="onWasmBindingFieldInput"><view class="picker">{{field.options[field.selectedIndex].label}}</view></picker>
+              <textarea wx:elif="{{field.kind === 'json'}}" class="textarea" value="{{field.text}}" data-field-key="{{field.key}}" bindblur="onWasmBindingFieldInput" maxlength="-1" />
+              <input wx:else class="input" type="{{field.kind === 'number' || field.kind === 'integer' ? 'digit' : 'text'}}" value="{{field.text}}" data-field-key="{{field.key}}" bindinput="onWasmBindingFieldInput" />
+            </block>
+          </view>
+        </view>
+        <view wx:elif="{{wasmBindingConfigEditable}}" class="field"><text class="label">{{labels.route_wasm_binding_config}}</text><textarea class="textarea textarea-tall" value="{{wasmBindingConfigJson}}" bindinput="onWasmBindingJsonInput" maxlength="-1" /></view>
+        <view wx:else class="muted hint">{{labels.route_wasm_binding_unsupported}}</view>
+        <view wx:if="{{wasmBindingError}}" class="error">{{wasmBindingError}}</view>
+        <view class="row"><view class="btn btn-ghost" bindtap="closeWasmBinding">{{labels.cancel}}</view><button class="btn btn-primary" loading="{{wasmBindingSaving}}" disabled="{{wasmBindingSaving || wasmBindingLoading || wasmBindingError}}" bindtap="onSaveGatewayWasm">{{labels.mini_button_save}}</button></view>
+      </block>
+    </view>
+  </view>
+  <view class="footer-space" ></view>
+</view>

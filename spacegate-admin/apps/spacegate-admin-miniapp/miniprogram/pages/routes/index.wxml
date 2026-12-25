@@ -1,0 +1,255 @@
+<view class="page">
+  <view class="header">
+    <view>
+      <view class="title">{{labels.mini_nav_routes}}</view>
+      <view class="subtitle">{{gateway || labels.mini_select_gateway}} · {{labels.mini_label_version}} {{version}}</view>
+    </view>
+    <view class="row">
+      <view class="btn btn-ghost" bindtap="onBack">{{labels.mini_back}}</view>
+      <view class="btn btn-ghost" bindtap="onRefresh">{{labels.mini_button_refresh}}</view>
+    </view>
+  </view>
+
+  <view wx:if="{{error}}" class="card error">{{error}}</view>
+
+  <view class="card">
+    <view wx:if="{{gatewayNames.length}}" class="field gateway-picker">
+      <picker range="{{gatewayNames}}" value="{{gatewayIndex}}" bindchange="onGatewayChange">
+        <view class="picker">{{gateway || labels.mini_select_gateway}}</view>
+      </picker>
+    </view>
+    <view class="row">
+      <view class="item-title">{{labels.mini_section_routes}}</view>
+      <view class="btn btn-primary" bindtap="onStartCreate">{{labels.mini_button_create}}</view>
+    </view>
+    <view class="field"><input class="input" value="{{searchQuery}}" bindinput="onSearchInput" placeholder="{{labels.mini_search_route}}" /></view>
+    <view wx:if="{{visibleRouteRows.length}}">
+      <view wx:for="{{visibleRouteRows}}" wx:key="name" class="list-item">
+        <view class="row">
+          <view class="item-title">{{item.name}}</view>
+          <view class="row"><view class="btn" data-index="{{index}}" bindtap="onSelectRoute">{{labels.mini_button_edit}}</view><view class="btn" data-index="{{index}}" bindtap="onCopyRoute">{{labels.mini_button_copy}}</view></view>
+        </view>
+        <view class="item-meta">{{labels.route_type}}: {{item.type}} · {{labels.route_hostnames}}: {{item.hostnames}}</view>
+        <view class="item-meta">{{labels.route_match}}: {{item.match}} · {{labels.route_backends}}: {{item.backend}}</view>
+        <view class="item-meta">{{labels.route_priority}}: {{item.priority}} · {{labels.route_plugins}}: {{item.pluginCount}}</view>
+      </view>
+    </view>
+    <view wx:else class="muted route-empty">{{labels.mini_empty}}</view>
+  </view>
+
+  <view class="card">
+    <view class="field">
+      <text class="label">{{labels.mini_label_route}}</text>
+      <input class="input" value="{{routeName}}" bindinput="onRouteNameInput" placeholder="route-name" />
+    </view>
+
+    <view class="field">
+      <text class="label">{{labels.route_type}}</text>
+      <picker range="{{routeTypeOptions}}" range-key="label" value="{{routeTypeIndex}}" bindchange="onRouteTypeChange"><view class="picker">{{routeTypeOptions[routeTypeIndex].label}}</view></picker>
+    </view>
+
+    <view class="field">
+      <view class="row"><text class="label">{{labels.route_hostnames}}</text><text class="muted">{{labels.mini_route_hostnames_enabled}}</text><switch checked="{{routeHostnamesEnabled}}" bindchange="onHostnamesEnabledChange" /></view>
+      <textarea wx:if="{{routeHostnamesEnabled}}" class="textarea" value="{{routeHostnamesText}}" bindinput="onHostnamesInput" maxlength="-1" placeholder="{{labels.route_hostnames_placeholder}}" />
+    </view>
+
+    <view class="field">
+      <text class="label">{{labels.route_priority}}</text>
+      <input class="input" type="number" value="{{routePriorityText}}" bindinput="onPriorityInput" />
+    </view>
+
+    <view class="field">
+      <text class="label">{{labels.route_examples}}</text>
+      <view class="row template-actions">
+        <view class="btn" data-template="api" bindtap="onApplyRouteTemplate">{{labels.route_example_api}}</view>
+        <view class="btn" data-template="static" bindtap="onApplyRouteTemplate">{{labels.route_example_static}}</view>
+        <view class="btn" data-template="k8s" bindtap="onApplyRouteTemplate">{{labels.route_example_k8s}}</view>
+      </view>
+    </view>
+
+    <view wx:if="{{routeTypeIndex === 0}}" class="field">
+      <view class="row"><text class="label">{{labels.route_rules}}</text><view class="btn" bindtap="onAddRule">{{labels.route_add_rule}}</view></view>
+      <view wx:for="{{routeRuleRows}}" wx:for-index="ruleIndex" wx:key="index" class="rule-card">
+        <view class="row"><text class="item-title">{{ruleIndex + 1}}</text><view class="row"><text class="muted">{{labels.route_match_all}}</text><switch checked="{{item.matchesAll}}" data-index="{{ruleIndex}}" bindchange="onRuleMatchAllChange" /><view class="btn btn-danger" data-index="{{ruleIndex}}" bindtap="onRemoveRule">{{labels.remove}}</view></view></view>
+        <view wx:if="{{!item.matchesAll}}" class="match-list">
+          <view wx:for="{{item.matches}}" wx:for-item="match" wx:for-index="matchIndex" wx:key="index" class="match-card">
+            <view class="row"><text class="label">{{labels.route_match_index}} {{matchIndex + 1}}</text><view class="btn btn-danger" data-rule-index="{{ruleIndex}}" data-match-index="{{match.index}}" bindtap="onRemoveMatch">{{labels.remove}}</view></view>
+            <text class="label">{{labels.route_path_kind}}</text>
+            <picker range="{{routePathKinds}}" value="{{match.pathKindIndex}}" data-rule-index="{{ruleIndex}}" data-match-index="{{match.index}}" bindchange="onPathKindChange"><view class="picker">{{routePathKinds[match.pathKindIndex]}}</view></picker>
+            <text class="label">{{labels.route_path_value}}</text>
+            <input class="input" value="{{match.pathValue}}" data-rule-index="{{ruleIndex}}" data-match-index="{{match.index}}" data-field="value" bindinput="onMatchPathInput" />
+            <text class="label">{{labels.route_path_replace}}</text>
+            <input class="input" value="{{match.pathReplace}}" data-rule-index="{{ruleIndex}}" data-match-index="{{match.index}}" data-field="replace" bindinput="onMatchPathInput" />
+            <text class="label">{{labels.route_method}}</text>
+            <checkbox-group data-rule-index="{{ruleIndex}}" data-match-index="{{match.index}}" bindchange="onMatchMethodsChange">
+              <label wx:for="{{match.methodOptions}}" wx:for-item="methodOption" wx:key="value" class="method-option"><checkbox value="{{methodOption.value}}" checked="{{methodOption.checked}}" />{{methodOption.value}}</label>
+            </checkbox-group>
+            <view class="matcher-section">
+              <view class="row"><text class="label">{{labels.route_headers}}</text><view class="btn" data-rule-index="{{ruleIndex}}" data-match-index="{{match.index}}" bindtap="onAddHeader">{{labels.route_add_header}}</view></view>
+              <view wx:for="{{match.headers}}" wx:for-item="header" wx:key="index" class="matcher-row">
+                <picker range="{{routeHeaderKinds}}" value="{{header.kindIndex}}" data-rule-index="{{ruleIndex}}" data-match-index="{{match.index}}" data-item-index="{{header.index}}" bindchange="onHeaderKindChange"><view class="picker">{{header.kind}}</view></picker>
+                <input class="input" value="{{header.name}}" placeholder="{{labels.route_header_name}}" data-rule-index="{{ruleIndex}}" data-match-index="{{match.index}}" data-item-index="{{header.index}}" data-field="name" bindinput="onHeaderInput" />
+                <input wx:if="{{header.kind === 'reg_exp'}}" class="input" value="{{header.re}}" placeholder="{{labels.route_header_re}}" data-rule-index="{{ruleIndex}}" data-match-index="{{match.index}}" data-item-index="{{header.index}}" data-field="re" bindinput="onHeaderInput" />
+                <input wx:else class="input" value="{{header.value}}" placeholder="{{labels.route_header_value}}" data-rule-index="{{ruleIndex}}" data-match-index="{{match.index}}" data-item-index="{{header.index}}" data-field="value" bindinput="onHeaderInput" />
+                <input class="input" value="{{header.replace}}" placeholder="{{labels.route_header_replace}}" data-rule-index="{{ruleIndex}}" data-match-index="{{match.index}}" data-item-index="{{header.index}}" data-field="replace" bindinput="onHeaderInput" />
+                <view class="btn btn-danger" data-rule-index="{{ruleIndex}}" data-match-index="{{match.index}}" data-item-index="{{header.index}}" bindtap="onRemoveHeader">{{labels.remove}}</view>
+              </view>
+            </view>
+            <view class="matcher-section">
+              <view class="row"><text class="label">{{labels.route_queries}}</text><view class="btn" data-rule-index="{{ruleIndex}}" data-match-index="{{match.index}}" bindtap="onAddQuery">{{labels.route_add_query}}</view></view>
+              <view wx:for="{{match.queries}}" wx:for-item="query" wx:key="index" class="matcher-row">
+                <picker range="{{routeQueryKinds}}" value="{{query.kindIndex}}" data-rule-index="{{ruleIndex}}" data-match-index="{{match.index}}" data-item-index="{{query.index}}" bindchange="onQueryKindChange"><view class="picker">{{query.kind}}</view></picker>
+                <input class="input" value="{{query.key}}" placeholder="{{labels.route_query_key}}" data-rule-index="{{ruleIndex}}" data-match-index="{{match.index}}" data-item-index="{{query.index}}" data-field="key" bindinput="onQueryInput" />
+                <input wx:if="{{query.kind === 'regular'}}" class="input" value="{{query.re}}" placeholder="{{labels.route_query_re}}" data-rule-index="{{ruleIndex}}" data-match-index="{{match.index}}" data-item-index="{{query.index}}" data-field="re" bindinput="onQueryInput" />
+                <input wx:else class="input" value="{{query.value}}" placeholder="{{labels.route_query_value}}" data-rule-index="{{ruleIndex}}" data-match-index="{{match.index}}" data-item-index="{{query.index}}" data-field="value" bindinput="onQueryInput" />
+                <view class="btn btn-danger" data-rule-index="{{ruleIndex}}" data-match-index="{{match.index}}" data-item-index="{{query.index}}" bindtap="onRemoveQuery">{{labels.remove}}</view>
+              </view>
+            </view>
+          </view>
+          <view class="btn" data-rule-index="{{ruleIndex}}" bindtap="onAddMatch">{{labels.route_add_match}}</view>
+        </view>
+        <view class="rule-policy">
+          <text class="label">{{labels.route_rule_timeout}}</text>
+          <input class="input" type="number" min="0" value="{{item.timeout}}" data-index="{{index}}" bindinput="onRuleTimeoutInput" />
+          <text class="label">{{labels.route_timeout_mode}}</text>
+          <picker range="{{routeTimeoutModes}}" value="{{item.timeoutModeIndex}}" data-index="{{index}}" bindchange="onRuleTimeoutModeChange"><view class="picker">{{item.timeoutMode || labels.none}}</view></picker>
+          <text class="label">{{labels.route_rule_balance_policy}}</text>
+          <picker range="{{routeBalancePolicies}}" value="{{item.balancePolicyIndex}}" data-index="{{index}}" bindchange="onRuleBalanceChange"><view class="picker">{{item.balancePolicy || labels.none}}</view></picker>
+        </view>
+        <view class="matcher-section">
+          <view class="row"><text class="label">{{labels.route_backends}}</text><view class="btn" data-rule-index="{{ruleIndex}}" bindtap="onAddBackend">{{labels.route_add_backend}}</view></view>
+          <view wx:for="{{item.backends}}" wx:for-item="backend" wx:for-index="backendIndex" wx:key="index" class="match-card">
+            <view class="row"><text class="label">{{labels.route_backend_kind}}</text><view class="row"><view class="btn" data-rule-index="{{ruleIndex}}" data-backend-index="{{backend.index}}" bindtap="onDiscoverBackend">{{labels.route_backend_discover}}</view><view class="btn btn-danger" data-rule-index="{{ruleIndex}}" data-backend-index="{{backend.index}}" bindtap="onRemoveBackend">{{labels.remove}}</view></view></view>
+            <picker range="{{routeBackendKinds}}" value="{{backend.hostKindIndex}}" data-rule-index="{{ruleIndex}}" data-backend-index="{{backend.index}}" bindchange="onBackendKindChange"><view class="picker">{{backend.hostKind}}</view></picker>
+            <view wx:if="{{backend.hostKind === 'Host'}}" class="field"><text class="label">{{labels.route_backend_host}}</text><input class="input" value="{{backend.host}}" data-rule-index="{{ruleIndex}}" data-backend-index="{{backend.index}}" data-field="host" bindinput="onBackendInput" /></view>
+            <view wx:elif="{{backend.hostKind === 'K8sService'}}"><view class="field"><text class="label">{{labels.route_backend_service}}</text><input class="input" value="{{backend.serviceName}}" data-rule-index="{{ruleIndex}}" data-backend-index="{{backend.index}}" data-field="serviceName" bindinput="onBackendInput" /></view><view class="field"><text class="label">{{labels.route_backend_namespace}}</text><input class="input" value="{{backend.namespace}}" data-rule-index="{{ruleIndex}}" data-backend-index="{{backend.index}}" data-field="namespace" bindinput="onBackendInput" /></view></view>
+            <view wx:elif="{{backend.hostKind === 'File'}}" class="field"><text class="label">{{labels.route_backend_file_path}}</text><input class="input" value="{{backend.filePath}}" data-rule-index="{{ruleIndex}}" data-backend-index="{{backend.index}}" data-field="filePath" bindinput="onBackendInput" /></view>
+            <view wx:if="{{backend.hostKind !== 'File'}}" class="field"><text class="label">{{labels.route_backend_port}}</text><input class="input" type="number" value="{{backend.port}}" data-rule-index="{{ruleIndex}}" data-backend-index="{{backend.index}}" data-field="port" bindinput="onBackendInput" /></view>
+            <view wx:if="{{backend.hostKind !== 'File'}}" class="field"><text class="label">{{labels.route_backend_protocol}}</text><picker range="{{routeBackendProtocols}}" value="{{backend.protocolIndex}}" data-rule-index="{{ruleIndex}}" data-backend-index="{{backend.index}}" bindchange="onBackendProtocolChange"><view class="picker">{{backend.protocol || labels.none}}</view></picker></view>
+            <view class="field"><text class="label">{{labels.route_backend_weight}}</text><input class="input" type="digit" value="{{backend.weight}}" data-rule-index="{{ruleIndex}}" data-backend-index="{{backend.index}}" data-field="weight" bindinput="onBackendInput" /></view>
+            <view class="field"><text class="label">{{labels.route_backend_timeout}}</text><input class="input" type="number" value="{{backend.timeout}}" data-rule-index="{{ruleIndex}}" data-backend-index="{{backend.index}}" data-field="timeout_ms" bindinput="onBackendInput" /></view>
+            <view class="field"><text class="label">{{labels.route_backend_timeout_mode}}</text><picker range="{{routeTimeoutModes}}" value="{{backend.timeoutModeIndex}}" data-rule-index="{{ruleIndex}}" data-backend-index="{{backend.index}}" bindchange="onBackendTimeoutModeChange"><view class="picker">{{backend.timeoutMode || labels.none}}</view></picker></view>
+            <view wx:if="{{backend.hostKind !== 'File'}}" class="field row"><text class="label">{{labels.route_backend_downgrade_http2}}</text><switch checked="{{backend.downgradeHttp2}}" data-rule-index="{{ruleIndex}}" data-backend-index="{{backend.index}}" bindchange="onBackendDowngradeChange" /></view>
+            <view class="field">
+              <view class="row"><text class="label">{{labels.route_backend_plugins}}</text><picker wx:if="{{routePluginOptions.length}}" range="{{routePluginOptions}}" range-key="label" data-scope="backend" data-rule-index="{{ruleIndex}}" data-backend-index="{{backend.index}}" bindchange="onRoutePluginAdd"><view class="btn">{{labels.add}}</view></picker><view wx:if="{{routeWasmDefinitionOptions.length}}" class="btn" data-scope="backend" data-rule-index="{{ruleIndex}}" data-backend-index="{{backend.index}}" bindtap="onAddRouteWasm">{{labels.route_wasm_bind}}</view></view>
+              <view wx:for="{{backend.pluginRows}}" wx:for-item="binding" wx:key="index" class="plugin-binding-row"><text class="muted">{{binding.label}}</text><text wx:if="{{binding.missing}}" class="error">{{labels.mini_route_plugin_missing}}</text><view class="row"><view wx:if="{{!binding.missing}}" class="btn" data-scope="backend" data-rule-index="{{ruleIndex}}" data-backend-index="{{backend.index}}" data-binding-index="{{binding.index}}" bindtap="onEditPluginInstance">{{labels.mini_plugin_instance_edit}}</view><view wx:if="{{binding.isWasm}}" class="btn" data-scope="backend" data-rule-index="{{ruleIndex}}" data-backend-index="{{backend.index}}" data-binding-index="{{binding.index}}" bindtap="onEditRouteWasm">{{labels.mini_button_edit}}</view><text class="muted">{{labels.binding_priority}}</text><input class="input priority-input" type="number" min="-2147483648" max="2147483647" value="{{binding.priority}}" data-scope="backend" data-rule-index="{{ruleIndex}}" data-backend-index="{{backend.index}}" data-binding-index="{{binding.index}}" bindinput="onRoutePluginPriorityInput" /><view class="btn" data-scope="backend" data-rule-index="{{ruleIndex}}" data-backend-index="{{backend.index}}" data-binding-index="{{binding.index}}" data-delta="-1" bindtap="onRoutePluginMove">{{labels.move_up}}</view><view class="btn" data-scope="backend" data-rule-index="{{ruleIndex}}" data-backend-index="{{backend.index}}" data-binding-index="{{binding.index}}" data-delta="1" bindtap="onRoutePluginMove">{{labels.move_down}}</view><view class="btn btn-danger" data-scope="backend" data-rule-index="{{ruleIndex}}" data-backend-index="{{backend.index}}" data-binding-index="{{binding.index}}" bindtap="onRoutePluginRemove">{{labels.remove}}</view></view></view>
+              <textarea wx:if="{{showAdvancedJson}}" class="textarea" value="{{backend.pluginsJson}}" data-rule-index="{{ruleIndex}}" data-backend-index="{{backend.index}}" bindblur="onBackendPluginsBlur" maxlength="-1" />
+            </view>
+          </view>
+          <view class="field">
+            <view class="row"><text class="label">{{labels.route_rule_plugins}}</text><picker wx:if="{{routePluginOptions.length}}" range="{{routePluginOptions}}" range-key="label" data-scope="rule" data-rule-index="{{ruleIndex}}" bindchange="onRoutePluginAdd"><view class="btn">{{labels.add}}</view></picker><view wx:if="{{routeWasmDefinitionOptions.length}}" class="btn" data-scope="rule" data-rule-index="{{ruleIndex}}" bindtap="onAddRouteWasm">{{labels.route_wasm_bind}}</view></view>
+            <view wx:for="{{item.pluginRows}}" wx:for-item="binding" wx:key="index" class="plugin-binding-row"><text class="muted">{{binding.label}}</text><text wx:if="{{binding.missing}}" class="error">{{labels.mini_route_plugin_missing}}</text><view class="row"><view wx:if="{{!binding.missing}}" class="btn" data-scope="rule" data-rule-index="{{ruleIndex}}" data-binding-index="{{binding.index}}" bindtap="onEditPluginInstance">{{labels.mini_plugin_instance_edit}}</view><view wx:if="{{binding.isWasm}}" class="btn" data-scope="rule" data-rule-index="{{ruleIndex}}" data-binding-index="{{binding.index}}" bindtap="onEditRouteWasm">{{labels.mini_button_edit}}</view><text class="muted">{{labels.binding_priority}}</text><input class="input priority-input" type="number" min="-2147483648" max="2147483647" value="{{binding.priority}}" data-scope="rule" data-rule-index="{{ruleIndex}}" data-binding-index="{{binding.index}}" bindinput="onRoutePluginPriorityInput" /><view class="btn" data-scope="rule" data-rule-index="{{ruleIndex}}" data-binding-index="{{binding.index}}" data-delta="-1" bindtap="onRoutePluginMove">{{labels.move_up}}</view><view class="btn" data-scope="rule" data-rule-index="{{ruleIndex}}" data-binding-index="{{binding.index}}" data-delta="1" bindtap="onRoutePluginMove">{{labels.move_down}}</view><view class="btn btn-danger" data-scope="rule" data-rule-index="{{ruleIndex}}" data-binding-index="{{binding.index}}" bindtap="onRoutePluginRemove">{{labels.remove}}</view></view></view>
+            <textarea wx:if="{{showAdvancedJson}}" class="textarea" value="{{item.pluginsJson}}" data-index="{{ruleIndex}}" bindblur="onRulePluginsBlur" maxlength="-1" />
+          </view>
+        </view>
+      </view>
+    </view>
+
+    <view wx:if="{{routeTypeIndex === 1}}" class="matcher-section">
+      <view class="field"><text class="label">{{labels.route_mcp_transport}}</text><picker range="{{routeMcpTransports}}" value="{{routeMcpTransportIndex}}" bindchange="onMcpTransportChange"><view class="picker">{{routeMcpTransportIndex === 0 ? labels.route_mcp_streamable_http : labels.route_mcp_legacy_sse}}</view></picker></view>
+      <view wx:if="{{routeMcpTransportIndex === 0}}" class="field"><text class="label">{{labels.route_mcp_path}}</text><input class="input" value="{{routeMcpPath}}" data-field="path" bindinput="onMcpInput" placeholder="/mcp" /></view>
+      <view wx:if="{{routeMcpTransportIndex === 1}}" class="field"><text class="label">{{labels.route_mcp_sse_path}}</text><input class="input" value="{{routeMcpSsePath}}" data-field="sse_path" bindinput="onMcpInput" placeholder="/sse" /></view>
+      <view wx:if="{{routeMcpTransportIndex === 1}}" class="field"><text class="label">{{labels.route_mcp_message_path}}</text><input class="input" value="{{routeMcpMessagePath}}" data-field="message_path" bindinput="onMcpInput" placeholder="/message" /></view>
+      <view class="field"><text class="label">{{labels.route_mcp_timeout_mode}}</text><picker range="{{routeMcpTimeoutModes}}" value="{{routeMcpTimeoutModeIndex}}" bindchange="onMcpTimeoutModeChange"><view class="picker">{{routeMcpTimeoutModes[routeMcpTimeoutModeIndex]}}</view></picker></view>
+      <view class="field"><text class="label">{{labels.route_mcp_session_affinity}}</text><picker range="{{routeMcpSessionAffinities}}" value="{{routeMcpSessionAffinityIndex}}" bindchange="onMcpSessionAffinityChange"><view class="picker">{{routeMcpSessionAffinities[routeMcpSessionAffinityIndex]}}</view></picker></view>
+    </view>
+
+    <view wx:if="{{routeTypeIndex === 1}}" class="field matcher-section">
+      <view class="row"><text class="label">{{labels.route_backends}}</text><view class="btn" data-rule-index="-1" bindtap="onAddBackend">{{labels.route_add_backend}}</view></view>
+      <view wx:for="{{routeMcpBackendRows}}" wx:for-item="backend" wx:for-index="backendIndex" wx:key="index" class="match-card">
+        <view class="row"><text class="label">{{labels.route_backend_kind}}</text><view class="row"><view class="btn" data-rule-index="-1" data-backend-index="{{backend.index}}" bindtap="onDiscoverBackend">{{labels.route_backend_discover}}</view><view class="btn btn-danger" data-rule-index="-1" data-backend-index="{{backend.index}}" bindtap="onRemoveBackend">{{labels.remove}}</view></view></view>
+        <picker range="{{routeBackendKinds}}" value="{{backend.hostKindIndex}}" data-rule-index="-1" data-backend-index="{{backend.index}}" bindchange="onBackendKindChange"><view class="picker">{{backend.hostKind}}</view></picker>
+        <view wx:if="{{backend.hostKind === 'Host'}}" class="field"><text class="label">{{labels.route_backend_host}}</text><input class="input" value="{{backend.host}}" data-rule-index="-1" data-backend-index="{{backend.index}}" data-field="host" bindinput="onBackendInput" /></view>
+        <view wx:elif="{{backend.hostKind === 'K8sService'}}"><view class="field"><text class="label">{{labels.route_backend_service}}</text><input class="input" value="{{backend.serviceName}}" data-rule-index="-1" data-backend-index="{{backend.index}}" data-field="serviceName" bindinput="onBackendInput" /></view><view class="field"><text class="label">{{labels.route_backend_namespace}}</text><input class="input" value="{{backend.namespace}}" data-rule-index="-1" data-backend-index="{{backend.index}}" data-field="namespace" bindinput="onBackendInput" /></view></view>
+        <view wx:elif="{{backend.hostKind === 'File'}}" class="field"><text class="label">{{labels.route_backend_file_path}}</text><input class="input" value="{{backend.filePath}}" data-rule-index="-1" data-backend-index="{{backend.index}}" data-field="filePath" bindinput="onBackendInput" /></view>
+        <view wx:if="{{backend.hostKind !== 'File'}}" class="field"><text class="label">{{labels.route_backend_port}}</text><input class="input" type="number" value="{{backend.port}}" data-rule-index="-1" data-backend-index="{{backend.index}}" data-field="port" bindinput="onBackendInput" /></view>
+        <view wx:if="{{backend.hostKind !== 'File'}}" class="field"><text class="label">{{labels.route_backend_protocol}}</text><picker range="{{routeBackendProtocols}}" value="{{backend.protocolIndex}}" data-rule-index="-1" data-backend-index="{{backend.index}}" bindchange="onBackendProtocolChange"><view class="picker">{{backend.protocol || labels.none}}</view></picker></view>
+        <view class="field"><text class="label">{{labels.route_backend_weight}}</text><input class="input" type="digit" value="{{backend.weight}}" data-rule-index="-1" data-backend-index="{{backend.index}}" data-field="weight" bindinput="onBackendInput" /></view>
+        <view class="field"><text class="label">{{labels.route_backend_timeout}}</text><input class="input" type="number" value="{{backend.timeout}}" data-rule-index="-1" data-backend-index="{{backend.index}}" data-field="timeout_ms" bindinput="onBackendInput" /></view>
+        <view class="field"><text class="label">{{labels.route_backend_timeout_mode}}</text><picker range="{{routeTimeoutModes}}" value="{{backend.timeoutModeIndex}}" data-rule-index="-1" data-backend-index="{{backend.index}}" bindchange="onBackendTimeoutModeChange"><view class="picker">{{backend.timeoutMode || labels.none}}</view></picker></view>
+        <view wx:if="{{backend.hostKind !== 'File'}}" class="field row"><text class="label">{{labels.route_backend_downgrade_http2}}</text><switch checked="{{backend.downgradeHttp2}}" data-rule-index="-1" data-backend-index="{{backend.index}}" bindchange="onBackendDowngradeChange" /></view>
+        <view class="field"><view class="row"><text class="label">{{labels.route_backend_plugins}}</text><picker wx:if="{{routePluginOptions.length}}" range="{{routePluginOptions}}" range-key="label" data-scope="backend" data-rule-index="-1" data-backend-index="{{backend.index}}" bindchange="onRoutePluginAdd"><view class="btn">{{labels.add}}</view></picker><view wx:if="{{routeWasmDefinitionOptions.length}}" class="btn" data-scope="backend" data-rule-index="-1" data-backend-index="{{backend.index}}" bindtap="onAddRouteWasm">{{labels.route_wasm_bind}}</view></view><view wx:for="{{backend.pluginRows}}" wx:for-item="binding" wx:key="index" class="plugin-binding-row"><text class="muted">{{binding.label}}</text><text wx:if="{{binding.missing}}" class="error">{{labels.mini_route_plugin_missing}}</text><view class="row"><view wx:if="{{!binding.missing}}" class="btn" data-scope="backend" data-rule-index="-1" data-backend-index="{{backend.index}}" data-binding-index="{{binding.index}}" bindtap="onEditPluginInstance">{{labels.mini_plugin_instance_edit}}</view><view wx:if="{{binding.isWasm}}" class="btn" data-scope="backend" data-rule-index="-1" data-backend-index="{{backend.index}}" data-binding-index="{{binding.index}}" bindtap="onEditRouteWasm">{{labels.mini_button_edit}}</view><text class="muted">{{labels.binding_priority}}</text><input class="input priority-input" type="number" min="-2147483648" max="2147483647" value="{{binding.priority}}" data-scope="backend" data-rule-index="-1" data-backend-index="{{backend.index}}" data-binding-index="{{binding.index}}" bindinput="onRoutePluginPriorityInput" /><view class="btn" data-scope="backend" data-rule-index="-1" data-backend-index="{{backend.index}}" data-binding-index="{{binding.index}}" data-delta="-1" bindtap="onRoutePluginMove">{{labels.move_up}}</view><view class="btn" data-scope="backend" data-rule-index="-1" data-backend-index="{{backend.index}}" data-binding-index="{{binding.index}}" data-delta="1" bindtap="onRoutePluginMove">{{labels.move_down}}</view><view class="btn btn-danger" data-scope="backend" data-rule-index="-1" data-backend-index="{{backend.index}}" data-binding-index="{{binding.index}}" bindtap="onRoutePluginRemove">{{labels.remove}}</view></view></view><textarea wx:if="{{showAdvancedJson}}" class="textarea" value="{{backend.pluginsJson}}" data-rule-index="-1" data-backend-index="{{backend.index}}" bindblur="onBackendPluginsBlur" maxlength="-1" /></view>
+      </view>
+    </view>
+
+    <view class="field">
+      <view class="row"><text class="label">{{labels.route_tab_json}}</text><view class="row"><view class="btn" bindtap="onCopyRouteJson">{{labels.mini_json_copy}}</view><view class="btn" bindtap="onPasteRouteJson">{{labels.mini_json_paste}}</view><view class="btn" bindtap="onToggleAdvancedJson">{{showAdvancedJson ? labels.mini_hide_advanced_json : labels.mini_show_advanced_json}}</view></view></view>
+      <textarea wx:if="{{showAdvancedJson}}" class="textarea textarea-tall" value="{{routeJson}}" bindinput="onRouteJsonInput" maxlength="-1" />
+    </view>
+
+    <view class="field">
+      <text class="label">{{labels.mini_label_plugins}}</text>
+      <view class="row"><picker wx:if="{{routePluginOptions.length}}" range="{{routePluginOptions}}" range-key="label" data-scope="route" bindchange="onRoutePluginAdd"><view class="btn">{{labels.add}}</view></picker><view wx:if="{{routeWasmDefinitionOptions.length}}" class="btn" data-scope="route" bindtap="onAddRouteWasm">{{labels.route_wasm_bind}}</view><text wx:if="{{routePluginError}}" class="error">{{routePluginError}}</text></view>
+      <view wx:for="{{routePluginRows}}" wx:key="index" class="plugin-binding-row"><text class="muted">{{item.label}}</text><text wx:if="{{item.missing}}" class="error">{{labels.mini_route_plugin_missing}}</text><view class="row"><view wx:if="{{!item.missing}}" class="btn" data-scope="route" data-binding-index="{{item.index}}" bindtap="onEditPluginInstance">{{labels.mini_plugin_instance_edit}}</view><view wx:if="{{item.isWasm}}" class="btn" data-scope="route" data-binding-index="{{item.index}}" bindtap="onEditRouteWasm">{{labels.mini_button_edit}}</view><text class="muted">{{labels.binding_priority}}</text><input class="input priority-input" type="number" min="-2147483648" max="2147483647" value="{{item.priority}}" data-scope="route" data-binding-index="{{item.index}}" bindinput="onRoutePluginPriorityInput" /><view class="btn" data-scope="route" data-binding-index="{{item.index}}" data-delta="-1" bindtap="onRoutePluginMove">{{labels.move_up}}</view><view class="btn" data-scope="route" data-binding-index="{{item.index}}" data-delta="1" bindtap="onRoutePluginMove">{{labels.move_down}}</view><view class="btn btn-danger" data-scope="route" data-binding-index="{{item.index}}" bindtap="onRoutePluginRemove">{{labels.remove}}</view></view></view>
+      <view class="muted hint">{{labels.mini_route_plugins_hint}}</view>
+    </view>
+
+    <view class="row">
+      <view class="muted">{{labels.mini_label_version}}：{{version}}</view>
+      <view class="row">
+        <view wx:if="{{editingName}}" class="btn btn-danger" bindtap="onDelete">{{labels.mini_button_delete}}</view>
+        <button class="btn btn-primary" loading="{{saving}}" disabled="{{saving}}" bindtap="onSave">{{labels.mini_button_save}}</button>
+      </view>
+    </view>
+
+    <view wx:if="{{editingName}}" class="rename-block">
+      <view class="divider" ></view>
+      <view class="label">{{labels.mini_label_new_name}}</view>
+      <view class="row">
+        <input class="input rename-input" value="{{renameName}}" bindinput="onRenameInput" placeholder="new-route-name" />
+        <view class="btn" bindtap="onRename">{{labels.mini_button_rename}}</view>
+      </view>
+      <view class="muted hint">{{labels.mini_route_rename_hint}}</view>
+    </view>
+  </view>
+  <view wx:if="{{backendDiscoveryOpen}}" class="modal-mask">
+    <view class="card backend-discovery-card">
+      <view class="row"><text class="item-title">{{labels.route_backend_discovery_title}}</text><view class="btn" bindtap="onCloseBackendDiscovery">{{labels.cancel}}</view></view>
+      <view wx:if="{{backendDiscoveryLoading}}" class="muted hint">{{labels.route_backend_discovery_loading}}</view>
+      <view wx:elif="{{backendDiscoveryError}}" class="error"><view>{{backendDiscoveryError}}</view><view class="btn" data-rule-index="{{backendDiscoveryRuleIndex === null ? -1 : backendDiscoveryRuleIndex}}" data-backend-index="{{backendDiscoveryBackendIndex}}" bindtap="onDiscoverBackend">{{labels.route_backend_discovery_retry}}</view></view>
+      <view wx:elif="{{!backendDiscoveryRows.length}}" class="muted hint">{{labels.route_backend_discovery_empty}}</view>
+      <view wx:else class="backend-discovery-list">
+        <view wx:for="{{backendDiscoveryRows}}" wx:key="index" class="list-item" data-index="{{item.index}}" bindtap="onSelectDiscoveredBackend">
+          <view class="row"><text class="item-title">{{item.kind}}</text><text wx:if="{{selectedDiscoveredBackend === item.index}}">✓</text></view>
+          <view class="item-meta">{{item.label}}</view>
+        </view>
+      </view>
+      <view class="row"><view class="btn btn-ghost" bindtap="onCloseBackendDiscovery">{{labels.cancel}}</view><button class="btn btn-primary" disabled="{{backendDiscoveryLoading || backendDiscoveryError || selectedDiscoveredBackend < 0}}" bindtap="onApplyDiscoveredBackend">{{labels.route_backend_discovery_apply}}</button></view>
+    </view>
+  </view>
+  <view wx:if="{{wasmBindingOpen}}" class="modal-mask">
+    <view class="card wasm-binding-card">
+      <view class="row"><text class="item-title">{{labels.route_wasm_bind}}</text><view class="btn" bindtap="closeWasmBinding">{{labels.cancel}}</view></view>
+      <view wx:if="{{wasmBindingLoading}}" class="muted hint">{{labels.route_backend_discovery_loading}}</view>
+      <block wx:else>
+        <view class="field"><text class="label">{{labels.route_wasm_binding_config}}</text><picker range="{{routeWasmDefinitionOptions}}" range-key="label" value="{{wasmBindingDefinitionIndex}}" disabled="{{wasmBindingExistingIdJson}}" bindchange="onWasmDefinitionChange"><view class="picker">{{routeWasmDefinitionOptions[wasmBindingDefinitionIndex].label}}</view></picker></view>
+        <view class="field"><text class="label">{{labels.route_wasm_binding_name}}</text><input class="input" value="{{wasmBindingDisplayName}}" bindinput="onWasmBindingDisplayNameInput" /></view>
+        <view class="muted hint">{{labels.route_wasm_binding_shared_hint}}</view>
+        <view class="muted hint">{{labels.mini_binding_priority_hint}}</view>
+        <view class="field"><text class="label">{{labels.route_wasm_binding_mode}}</text><picker range="{{wasmBindingModeOptions}}" range-key="label" value="{{wasmBindingModeIndex}}" disabled="{{wasmBindingSaving || wasmBindingLoading || wasmBindingError}}" bindchange="onWasmBindingModeChange"><view class="picker">{{wasmBindingModeOptions[wasmBindingModeIndex].label}}</view></picker></view>
+        <view wx:if="{{wasmBindingSchemaError}}" class="error">{{labels.route_wasm_schema_failed}} {{wasmBindingSchemaError}}</view>
+        <view wx:if="{{wasmBindingMode === 'default'}}" class="muted hint">{{labels.route_wasm_binding_default_hint}}</view>
+        <view wx:elif="{{wasmBindingConfigEditable && wasmBindingMode !== 'json' && wasmBindingMode !== 'yaml' && wasmBindingMode !== 'xml' && wasmBindingFields.length}}">
+          <view wx:for="{{wasmBindingFields}}" wx:for-item="field" wx:key="key" class="field">
+            <block wx:if="{{field.kind === 'array'}}">
+              <view class="row"><text class="label">{{field.label}}{{field.required ? ' *' : ''}}</text><view class="btn" data-field-key="{{field.key}}" bindtap="onWasmBindingArrayAdd">{{labels.add}}</view></view>
+              <view wx:for="{{field.items}}" wx:for-item="arrayIndex" wx:key="*this" class="row"><text class="muted">{{field.label}}[{{arrayIndex + 1}}]</text><view class="btn btn-danger" data-field-key="{{field.key}}" data-array-index="{{arrayIndex}}" bindtap="onWasmBindingArrayRemove">{{labels.remove}}</view></view>
+            </block>
+            <block wx:else>
+              <text class="label">{{field.label}}{{field.required ? ' *' : ''}}</text>
+              <switch wx:if="{{field.kind === 'boolean'}}" checked="{{field.checked}}" data-field-key="{{field.key}}" bindchange="onWasmBindingFieldInput" />
+              <picker wx:elif="{{field.kind === 'enum'}}" range="{{field.options}}" range-key="label" value="{{field.selectedIndex}}" data-field-key="{{field.key}}" bindchange="onWasmBindingFieldInput"><view class="picker">{{field.options[field.selectedIndex].label}}</view></picker>
+              <textarea wx:elif="{{field.kind === 'json'}}" class="textarea" value="{{field.text}}" data-field-key="{{field.key}}" bindblur="onWasmBindingFieldInput" maxlength="-1" />
+              <input wx:else class="input" type="{{field.kind === 'number' || field.kind === 'integer' ? 'digit' : 'text'}}" value="{{field.text}}" data-field-key="{{field.key}}" bindinput="onWasmBindingFieldInput" />
+            </block>
+          </view>
+        </view>
+        <view wx:elif="{{wasmBindingConfigEditable}}" class="field"><text class="label">{{labels.route_wasm_binding_config}}</text><textarea class="textarea textarea-tall" value="{{wasmBindingConfigJson}}" bindinput="onWasmBindingJsonInput" maxlength="-1" /></view>
+        <view wx:else class="muted hint">{{labels.route_wasm_binding_unsupported}}</view>
+        <view wx:if="{{wasmBindingError}}" class="error">{{wasmBindingError}}</view>
+        <view class="row"><view class="btn btn-ghost" bindtap="closeWasmBinding">{{labels.cancel}}</view><button class="btn btn-primary" loading="{{wasmBindingSaving}}" disabled="{{wasmBindingSaving || wasmBindingLoading || wasmBindingError}}" bindtap="onSaveWasmBinding">{{labels.mini_button_save}}</button></view>
+      </block>
+    </view>
+  </view>
+  <view class="footer-space" ></view>
+</view>
