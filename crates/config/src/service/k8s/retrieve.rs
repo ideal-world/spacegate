@@ -353,7 +353,6 @@ impl K8s {
                 PluginConfig::from_first_filter_obj(filter_obj).map(|config| PluginBinding::from(PluginInstanceId::from(config)).with_priority(priority))
             })
             .collect();
-        let plugin_ids = plugin_ids;
 
         if !plugin_ids.is_empty() {
             let mut filter_vec = String::new();
