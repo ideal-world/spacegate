@@ -1,10 +1,15 @@
+use std::convert::Infallible;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
+use std::time::Duration;
 
+use hyper::body::{Body, Bytes, Frame, SizeHint};
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
 use serde_json::json;
@@ -16,6 +21,34 @@ use spacegate_model::{PluginConfig, PluginInstanceId, PluginInstanceName};
 use spacegate_plugin::mount::MountPointIndex;
 use spacegate_plugin::PluginRepository;
 use tower_layer::Layer;
+
+struct CountingBody {
+    chunks: Vec<Bytes>,
+    index: usize,
+    infinite: bool,
+    polls: Arc<AtomicUsize>,
+}
+
+impl Body for CountingBody {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+        self.polls.fetch_add(1, Ordering::SeqCst);
+        if let Some(chunk) = self.chunks.get(self.index).cloned() {
+            self.index += 1;
+            return Poll::Ready(Some(Ok(Frame::data(chunk))));
+        }
+        if self.infinite {
+            return Poll::Ready(Some(Ok(Frame::data(Bytes::from_static(b"x")))));
+        }
+        Poll::Ready(None)
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        SizeHint::new()
+    }
+}
 
 fn dylib_filename(crate_lib_name: &str) -> String {
     if cfg!(target_os = "macos") {
@@ -191,6 +224,79 @@ fn build_plugin_service(
                 resp.headers_mut().insert("x-force-resp-panic", hyper::header::HeaderValue::from_static("1"));
             }
             Ok::<_, std::convert::Infallible>(resp)
+        }
+    }));
+    let svc = layer.layer(upstream);
+
+    move |req: Request<SgBody>| {
+        let inner = Inner::new(svc.clone());
+        Box::pin(async move { inner.call(req).await })
+    }
+}
+
+fn build_plugin_service_with_response_body(
+    repo: &PluginRepository,
+    id: PluginInstanceId,
+    upstream_hits: Arc<AtomicUsize>,
+    response_body: Arc<Mutex<Option<SgBody>>>,
+) -> impl Fn(Request<SgBody>) -> futures_util::future::BoxFuture<'static, Response<SgBody>> {
+    let mut backend = HttpBackend::builder().build();
+    repo.mount(
+        &mut backend,
+        MountPointIndex::HttpBackend {
+            gateway: "test-gw".into(),
+            route: "test-route-response-body".into(),
+            rule: 0,
+            backend: 0,
+        },
+        id,
+    )
+    .expect("mount dynamic plugin instance");
+    let layer = backend.plugins.pop().expect("mounted layer");
+
+    let upstream = ArcHyperService::new(service_fn(move |_req: Request<SgBody>| {
+        let upstream_hits = upstream_hits.clone();
+        let response_body = response_body.clone();
+        async move {
+            upstream_hits.fetch_add(1, Ordering::SeqCst);
+            let body = response_body.lock().expect("response body lock").take().unwrap_or_else(SgBody::empty);
+            Ok::<_, Infallible>(Response::new(body))
+        }
+    }));
+    let svc = layer.layer(upstream);
+
+    move |req: Request<SgBody>| {
+        let inner = Inner::new(svc.clone());
+        Box::pin(async move { inner.call(req).await })
+    }
+}
+
+fn build_plugin_service_echoing_body(
+    repo: &PluginRepository,
+    id: PluginInstanceId,
+    upstream_hits: Arc<AtomicUsize>,
+) -> impl Fn(Request<SgBody>) -> futures_util::future::BoxFuture<'static, Response<SgBody>> {
+    let mut backend = HttpBackend::builder().build();
+    repo.mount(
+        &mut backend,
+        MountPointIndex::HttpBackend {
+            gateway: "test-gw".into(),
+            route: "test-route-echo-body".into(),
+            rule: 0,
+            backend: 0,
+        },
+        id,
+    )
+    .expect("mount dynamic plugin instance");
+    let layer = backend.plugins.pop().expect("mounted layer");
+
+    let upstream = ArcHyperService::new(service_fn(move |req: Request<SgBody>| {
+        let upstream_hits = upstream_hits.clone();
+        async move {
+            upstream_hits.fetch_add(1, Ordering::SeqCst);
+            let body = req.into_body().dump().await.expect("dump request body");
+            let bytes = body.get_dumped().cloned().unwrap_or_default();
+            Ok::<_, Infallible>(Response::new(SgBody::full(bytes)))
         }
     }));
     let svc = layer.layer(upstream);
@@ -714,4 +820,163 @@ async fn runtime_timeout_and_circuit_breaker_protect_gateway() {
     let body = resp.into_body().dump().await.expect("dump 503 body");
     let text = String::from_utf8_lossy(body.get_dumped().expect("dumped"));
     assert!(text.contains("circuit breaker open"), "unexpected 503 body: {text}");
+}
+
+#[tokio::test]
+async fn runtime_timeout_keeps_concurrency_permit_until_blocking_call_finishes() {
+    let fixture_manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("abi_redis_fixture").join("Cargo.toml");
+    let target_dir = workspace_root().join("target").join("abi-redis-fixture-target");
+    let dylib_path = build_fixture_cdylib(&fixture_manifest, "abi_redis_fixture", &target_dir);
+
+    let repo = PluginRepository::new();
+    let opts = spacegate_plugin::dynamic::DylibLoadOptions {
+        call_timeout: Some(Duration::from_millis(60)),
+        max_concurrent_calls: Some(1),
+        circuit_breaker_threshold: 0,
+        ..Default::default()
+    };
+    unsafe {
+        repo.register_dylib_with_options(&dylib_path, opts).expect("load redis fixture with timeout and concurrency limit");
+    }
+
+    let id = PluginInstanceId {
+        code: "redis-guard".into(),
+        name: PluginInstanceName::named("concurrency-guarded"),
+    };
+    repo.create_or_update_instance(PluginConfig::new(id.clone(), json!({ "marker": "guard-ok" }))).expect("create instance");
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let first_svc = build_plugin_service(&repo, id.clone(), hits.clone(), false);
+    let second_svc = build_plugin_service(&repo, id, hits, false);
+    let first = tokio::spawn(async move {
+        let mut req = Request::new(SgBody::empty());
+        req.headers_mut().insert("x-force-sleep-ms", hyper::header::HeaderValue::from_static("450"));
+        first_svc(req).await
+    });
+
+    let first = first.await.expect("first call task should join");
+    assert_eq!(first.status(), StatusCode::GATEWAY_TIMEOUT);
+    assert_eq!(first.headers().get("X-Plugin-Error").and_then(|v| v.to_str().ok()), Some("redis-guard"));
+
+    let second = second_svc(Request::new(SgBody::empty())).await;
+    assert_eq!(second.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(second.headers().get("X-Plugin-Error").and_then(|v| v.to_str().ok()), Some("redis-guard"));
+
+    tokio::time::sleep(Duration::from_millis(450)).await;
+    let third = second_svc(Request::new(SgBody::empty())).await;
+    assert_eq!(third.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn request_body_limit_rejects_stream_incrementally_with_413() {
+    let fixture_manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("abi_redis_fixture").join("Cargo.toml");
+    let target_dir = workspace_root().join("target").join("abi-redis-fixture-target");
+    let dylib_path = build_fixture_cdylib(&fixture_manifest, "abi_redis_fixture", &target_dir);
+
+    let repo = PluginRepository::new();
+    let opts = spacegate_plugin::dynamic::DylibLoadOptions {
+        max_body_bytes: Some(64),
+        ..Default::default()
+    };
+    unsafe {
+        repo.register_dylib_with_options(&dylib_path, opts).expect("load redis fixture with body limit");
+    }
+
+    let id = PluginInstanceId {
+        code: "redis-guard".into(),
+        name: PluginInstanceName::named("request-body-limit"),
+    };
+    repo.create_or_update_instance(PluginConfig::new(id.clone(), json!({ "marker": "guard-ok" }))).expect("create instance");
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let call_svc = build_plugin_service(&repo, id, hits.clone(), false);
+    let polls = Arc::new(AtomicUsize::new(0));
+    let req_body = CountingBody {
+        chunks: vec![Bytes::from(vec![b'x'; 64])],
+        index: 0,
+        infinite: true,
+        polls: polls.clone(),
+    };
+    let resp = call_svc(Request::new(SgBody::new(req_body))).await;
+
+    assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(resp.headers().get("X-Plugin-Error").and_then(|v| v.to_str().ok()), Some("redis-guard"));
+    assert_eq!(polls.load(Ordering::SeqCst), 2, "collector must stop at the first over-limit frame");
+    assert_eq!(hits.load(Ordering::SeqCst), 0, "oversized request must not reach upstream");
+}
+
+#[tokio::test]
+async fn response_body_limit_rejects_stream_incrementally_with_502() {
+    let fixture_manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("abi_redis_fixture").join("Cargo.toml");
+    let target_dir = workspace_root().join("target").join("abi-redis-fixture-target");
+    let dylib_path = build_fixture_cdylib(&fixture_manifest, "abi_redis_fixture", &target_dir);
+
+    let repo = PluginRepository::new();
+    let opts = spacegate_plugin::dynamic::DylibLoadOptions {
+        max_body_bytes: Some(64),
+        ..Default::default()
+    };
+    unsafe {
+        repo.register_dylib_with_options(&dylib_path, opts).expect("load redis fixture with body limit");
+    }
+
+    let id = PluginInstanceId {
+        code: "redis-guard".into(),
+        name: PluginInstanceName::named("response-body-limit"),
+    };
+    repo.create_or_update_instance(PluginConfig::new(id.clone(), json!({ "marker": "guard-ok" }))).expect("create instance");
+
+    let polls = Arc::new(AtomicUsize::new(0));
+    let response_body = SgBody::new(CountingBody {
+        chunks: vec![Bytes::from(vec![b'x'; 64])],
+        index: 0,
+        infinite: true,
+        polls: polls.clone(),
+    });
+    let hits = Arc::new(AtomicUsize::new(0));
+    let call_svc = build_plugin_service_with_response_body(&repo, id, hits.clone(), Arc::new(Mutex::new(Some(response_body))));
+    let resp = call_svc(Request::new(SgBody::empty())).await;
+
+    assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(resp.headers().get("X-Plugin-Error").and_then(|v| v.to_str().ok()), Some("redis-guard"));
+    assert_eq!(polls.load(Ordering::SeqCst), 2, "collector must stop at the first over-limit frame");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn body_limit_boundary_preserves_request_and_response_bytes() {
+    let fixture_manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("abi_redis_fixture").join("Cargo.toml");
+    let target_dir = workspace_root().join("target").join("abi-redis-fixture-target");
+    let dylib_path = build_fixture_cdylib(&fixture_manifest, "abi_redis_fixture", &target_dir);
+
+    let repo = PluginRepository::new();
+    let opts = spacegate_plugin::dynamic::DylibLoadOptions {
+        max_body_bytes: Some(64),
+        ..Default::default()
+    };
+    unsafe {
+        repo.register_dylib_with_options(&dylib_path, opts).expect("load redis fixture with body limit");
+    }
+
+    let id = PluginInstanceId {
+        code: "redis-guard".into(),
+        name: PluginInstanceName::named("body-limit-boundary"),
+    };
+    repo.create_or_update_instance(PluginConfig::new(id.clone(), json!({ "marker": "guard-ok" }))).expect("create instance");
+
+    let input = Bytes::from(vec![b'x'; 64]);
+    let body = SgBody::new(CountingBody {
+        chunks: vec![input.clone()],
+        index: 0,
+        infinite: false,
+        polls: Arc::new(AtomicUsize::new(0)),
+    });
+    let hits = Arc::new(AtomicUsize::new(0));
+    let call_svc = build_plugin_service_echoing_body(&repo, id, hits.clone());
+    let resp = call_svc(Request::new(body)).await;
+
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    let dumped = resp.into_body().dump().await.expect("dump echoed response body");
+    assert_eq!(dumped.get_dumped().map(|bytes| bytes.as_ref()), Some(input.as_ref()));
 }

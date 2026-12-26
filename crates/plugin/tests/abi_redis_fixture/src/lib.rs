@@ -5,7 +5,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use spacegate_plugin_abi::{
     export_dynamic_plugins, AbiError, AbiHeaderOp, AbiPluginConfig, AbiRequest, AbiRequestOutcome, AbiResponse, AbiResponseOutcome, AbiTelemetryField, DynamicPlugin,
-    SG_CAP_REQUEST_PHASE, SG_CAP_RESPONSE_PHASE, SG_CAP_SCHEMA_JSON, SG_CAP_TELEMETRY,
+    SG_CAP_REQUEST_BODY, SG_CAP_REQUEST_PHASE, SG_CAP_RESPONSE_BODY, SG_CAP_RESPONSE_PHASE, SG_CAP_SCHEMA_JSON, SG_CAP_TELEMETRY,
 };
 
 #[derive(Deserialize)]
@@ -59,7 +59,7 @@ struct RequestCtx {
 
 impl DynamicPlugin for RedisGuardPlugin {
     const CODE: &'static str = "redis-guard";
-    const CAPABILITIES: u64 = SG_CAP_REQUEST_PHASE | SG_CAP_RESPONSE_PHASE | SG_CAP_SCHEMA_JSON | SG_CAP_TELEMETRY;
+    const CAPABILITIES: u64 = SG_CAP_REQUEST_BODY | SG_CAP_REQUEST_PHASE | SG_CAP_RESPONSE_BODY | SG_CAP_RESPONSE_PHASE | SG_CAP_SCHEMA_JSON | SG_CAP_TELEMETRY;
     const META_JSON: &'static str = r#"{"title":"Redis Guard","version":"1.0.0","description":"C ABI v1 Redis test plugin"}"#;
     type RequestContext = RequestCtx;
 

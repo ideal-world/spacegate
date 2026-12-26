@@ -8,6 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::future::BoxFuture;
+use http_body_util::BodyExt;
+use hyper::body::{Body, Bytes};
 use hyper::header::{HeaderName, HeaderValue};
 use hyper::{Request, Response, StatusCode, Uri};
 use spacegate_kernel::extension::{GatewayName, PeerAddr, RouteName};
@@ -172,7 +174,10 @@ async fn execute_abi_plugin_call(
                 Ok(bytes) => Some(bytes),
                 Err(err) => {
                     tracing::error!(plugin = %desc.code, error = %err, "failed to materialize request body for dynamic plugin");
-                    return dynamic_internal_error_response(&desc.code, err);
+                    return match err {
+                        BodyMaterializationError::LimitExceeded { .. } => dynamic_status_error_response(&desc.code, StatusCode::PAYLOAD_TOO_LARGE, err),
+                        BodyMaterializationError::Read(_) => dynamic_internal_error_response(&desc.code, err),
+                    };
                 }
             }
         } else {
@@ -273,7 +278,10 @@ async fn execute_abi_plugin_call(
                 Ok(bytes) => Some(bytes),
                 Err(err) => {
                     tracing::error!(plugin = %desc.code, error = %err, "failed to materialize response body for dynamic plugin");
-                    return dynamic_internal_error_response(&desc.code, err);
+                    return match err {
+                        BodyMaterializationError::LimitExceeded { .. } => dynamic_status_error_response(&desc.code, StatusCode::BAD_GATEWAY, err),
+                        BodyMaterializationError::Read(_) => dynamic_internal_error_response(&desc.code, err),
+                    };
                 }
             }
         } else {
@@ -394,7 +402,7 @@ where
         return Err(FfiCallFailure::CircuitOpen(remaining));
     }
 
-    let _permit = if let Some(sem) = &instance.guards.semaphore {
+    let permit = if let Some(sem) = &instance.guards.semaphore {
         let permit_fut = sem.clone().acquire_owned();
         if let Some(timeout) = options.call_timeout {
             match tokio::time::timeout(timeout, permit_fut).await {
@@ -412,7 +420,10 @@ where
     };
 
     if tokio::runtime::Handle::try_current().is_ok() {
-        let join = tokio::task::spawn_blocking(f);
+        let join = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            f()
+        });
         if let Some(timeout) = options.call_timeout {
             match tokio::time::timeout(timeout, join).await {
                 Ok(Ok(res)) => res,
@@ -426,35 +437,65 @@ where
             }
         }
     } else {
+        let _permit = permit;
         f()
     }
 }
 
-async fn materialize_request_body(req: &mut Request<SgBody>, max_body_bytes: Option<usize>) -> Result<Vec<u8>, String> {
-    let body = std::mem::take(req.body_mut());
-    let dumped = body.dump().await.map_err(|err| format!("failed to dump request body: {err}"))?;
-    let bytes = dumped.get_dumped().map(|b| b.to_vec()).unwrap_or_default();
-    if let Some(limit) = max_body_bytes {
-        if bytes.len() > limit {
-            *req.body_mut() = dumped;
-            return Err(format!("request body size {} exceeds configured limit {limit}", bytes.len()));
+#[derive(Debug)]
+enum BodyMaterializationError {
+    LimitExceeded { observed: usize, limit: usize },
+    Read(String),
+}
+
+impl fmt::Display for BodyMaterializationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::LimitExceeded { observed, limit } => write!(f, "body size {observed} exceeds configured limit {limit}"),
+            Self::Read(err) => write!(f, "failed to read body: {err}"),
         }
     }
-    *req.body_mut() = dumped;
+}
+
+async fn collect_body_bounded(mut body: SgBody, max_body_bytes: Option<usize>) -> Result<Bytes, BodyMaterializationError> {
+    if let Some(limit) = max_body_bytes {
+        let lower = body.size_hint().lower();
+        if lower > limit as u64 {
+            return Err(BodyMaterializationError::LimitExceeded {
+                observed: usize::try_from(lower).unwrap_or(usize::MAX),
+                limit,
+            });
+        }
+    }
+
+    let mut bytes = Vec::new();
+    while let Some(frame) = body.frame().await {
+        let frame = frame.map_err(|err| BodyMaterializationError::Read(err.to_string()))?;
+        let Some(data) = frame.data_ref() else {
+            continue;
+        };
+        let observed = bytes.len().saturating_add(data.len());
+        if let Some(limit) = max_body_bytes {
+            if observed > limit {
+                return Err(BodyMaterializationError::LimitExceeded { observed, limit });
+            }
+        }
+        bytes.extend_from_slice(data);
+    }
+    Ok(Bytes::from(bytes))
+}
+
+async fn materialize_request_body(req: &mut Request<SgBody>, max_body_bytes: Option<usize>) -> Result<Bytes, BodyMaterializationError> {
+    let body = std::mem::take(req.body_mut());
+    let bytes = collect_body_bounded(body, max_body_bytes).await?;
+    *req.body_mut() = SgBody::full(bytes.clone());
     Ok(bytes)
 }
 
-async fn materialize_response_body(resp: &mut Response<SgBody>, max_body_bytes: Option<usize>) -> Result<Vec<u8>, String> {
+async fn materialize_response_body(resp: &mut Response<SgBody>, max_body_bytes: Option<usize>) -> Result<Bytes, BodyMaterializationError> {
     let body = std::mem::take(resp.body_mut());
-    let dumped = body.dump().await.map_err(|err| format!("failed to dump response body: {err}"))?;
-    let bytes = dumped.get_dumped().map(|b| b.to_vec()).unwrap_or_default();
-    if let Some(limit) = max_body_bytes {
-        if bytes.len() > limit {
-            *resp.body_mut() = dumped;
-            return Err(format!("response body size {} exceeds configured limit {limit}", bytes.len()));
-        }
-    }
-    *resp.body_mut() = dumped;
+    let bytes = collect_body_bounded(body, max_body_bytes).await?;
+    *resp.body_mut() = SgBody::full(bytes.clone());
     Ok(bytes)
 }
 
@@ -559,6 +600,93 @@ fn dynamic_status_error_response(code: &str, status: StatusCode, err: impl fmt::
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::convert::Infallible;
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Context, Poll};
+
+    use hyper::body::{Body, Frame, SizeHint};
+
+    struct CountingBody {
+        chunks: Vec<hyper::body::Bytes>,
+        index: usize,
+        infinite: bool,
+        polls: Arc<AtomicUsize>,
+        lower: u64,
+    }
+
+    impl Body for CountingBody {
+        type Data = hyper::body::Bytes;
+        type Error = Infallible;
+
+        fn poll_frame(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+            self.polls.fetch_add(1, Ordering::SeqCst);
+            if let Some(chunk) = self.chunks.get(self.index).cloned() {
+                self.index += 1;
+                return Poll::Ready(Some(Ok(Frame::data(chunk))));
+            }
+            if self.infinite {
+                return Poll::Ready(Some(Ok(Frame::data(hyper::body::Bytes::from_static(b"x")))));
+            }
+            Poll::Ready(None)
+        }
+
+        fn size_hint(&self) -> SizeHint {
+            let mut hint = SizeHint::new();
+            hint.set_lower(self.lower);
+            hint
+        }
+    }
+
+    #[tokio::test]
+    async fn bounded_body_collection_stops_polling_after_limit() {
+        let polls = Arc::new(AtomicUsize::new(0));
+        let body = CountingBody {
+            chunks: vec![hyper::body::Bytes::from(vec![b'x'; 64])],
+            index: 0,
+            infinite: true,
+            polls: polls.clone(),
+            lower: 0,
+        };
+
+        let result = collect_body_bounded(SgBody::new(body), Some(64)).await;
+
+        assert!(matches!(result, Err(BodyMaterializationError::LimitExceeded { limit: 64, .. })));
+        assert_eq!(polls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn bounded_body_collection_preserves_exact_boundary() {
+        let expected = hyper::body::Bytes::from(vec![b'x'; 64]);
+        let body = CountingBody {
+            chunks: vec![expected.clone()],
+            index: 0,
+            infinite: false,
+            polls: Arc::new(AtomicUsize::new(0)),
+            lower: 0,
+        };
+
+        let result = collect_body_bounded(SgBody::new(body), Some(64)).await.expect("body at the limit should succeed");
+
+        assert_eq!(result, expected);
+    }
+
+    #[tokio::test]
+    async fn bounded_body_collection_rejects_size_hint_without_polling() {
+        let polls = Arc::new(AtomicUsize::new(0));
+        let body = CountingBody {
+            chunks: vec![],
+            index: 0,
+            infinite: true,
+            polls: polls.clone(),
+            lower: 65,
+        };
+
+        let result = collect_body_bounded(SgBody::new(body), Some(64)).await;
+
+        assert!(matches!(result, Err(BodyMaterializationError::LimitExceeded { limit: 64, .. })));
+        assert_eq!(polls.load(Ordering::SeqCst), 0);
+    }
 
     #[test]
     fn default_options_disable_aggressive_limits_and_opt_in_breaker_works() {
