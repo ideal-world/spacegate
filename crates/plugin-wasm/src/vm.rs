@@ -225,7 +225,11 @@ impl Vm {
         prepare_store_for_guest_call(&mut vm.store)?;
         let ok = configure_fn.call(&mut vm.store, (root_id, cfg_len)).map_err(|e| WasmHostError::GuestTrap { hook: "on_configure", source: e })?;
         if ok == 0 {
-            warn!(target: "spacegate_plugin_wasm", "guest on_configure returned 0 (=invalid config)");
+            let cfg = &vm.store.data().shell_cfg;
+            return Err(WasmHostError::Instantiate(format!(
+                "guest on_configure returned 0 (=invalid plugin configuration; url={}; plugin_name={})",
+                cfg.url, cfg.plugin_name
+            )));
         }
         Ok(vm)
     }
