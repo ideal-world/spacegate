@@ -11,6 +11,7 @@ where
     F: ConfigFormat + Send + Sync,
 {
     async fn create_plugin(&self, config: PluginConfig) -> Result<(), BoxError> {
+        crate::service::validate_plugin(&config)?;
         let path = self.plugin_path(&config.id);
         if path.exists() {
             return Err("plugin existed".into());
@@ -22,6 +23,7 @@ where
         Ok(())
     }
     async fn create_config_item(&self, gateway_name: &str, item: ConfigItem) -> Result<(), BoxError> {
+        crate::service::validate_item(gateway_name, &item)?;
         self.modify_cached(|config| {
             if config.gateways.contains_key(gateway_name) {
                 return Err("item existed".into());
@@ -32,6 +34,7 @@ where
         .await
     }
     async fn create_config_item_gateway(&self, gateway_name: &str, gateway: SgGateway) -> Result<(), BoxError> {
+        crate::service::validate_gateway(gateway_name, &gateway)?;
         if self.existing_gateway_config_path(gateway_name).is_some() {
             return Err("item existed".into());
         }
@@ -45,6 +48,7 @@ where
         Ok(())
     }
     async fn create_config_item_route(&self, gateway_name: &str, route_name: &str, route: SgRoute) -> Result<(), BoxError> {
+        crate::service::validate_route(gateway_name, route_name, &route)?;
         if self.existing_gateway_config_path(gateway_name).is_none() {
             return Err("gateway not exists".into());
         }

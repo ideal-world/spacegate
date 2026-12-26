@@ -66,9 +66,12 @@ where
         {
             let dir_path = self.gateway_dir();
             let ext = self.format.extension();
-            if let Ok(mut gateway_dir) = tokio::fs::read_dir(&dir_path).await.inspect_err(|e| {
-                tracing::debug!("retrieve gateway dir error: {e}");
-            }) {
+            let gateway_dir = match tokio::fs::read_dir(&dir_path).await {
+                Ok(directory) => Some(directory),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error.into()),
+            };
+            if let Some(mut gateway_dir) = gateway_dir {
                 let mut gateway_names = HashSet::new();
                 while let Some(entry) = gateway_dir.next_entry().await? {
                     let path = entry.path();
@@ -80,7 +83,7 @@ where
                     }
                 }
                 for gateway_name in gateway_names {
-                    if let Ok(Some(gateway)) = self.collect_gateway_item_config(&gateway_name).await.inspect_err(|e| tracing::debug!("fail to read gateway item: {e}")) {
+                    if let Some(gateway) = self.collect_gateway_item_config(&gateway_name).await? {
                         config.gateways.insert(gateway_name, gateway);
                     }
                 }
@@ -91,6 +94,7 @@ where
     }
 
     pub async fn save_config(&self, config: Config) -> Result<(), BoxError> {
+        crate::service::validate_config(&config)?;
         // save config
         let Config {
             plugins,
@@ -138,8 +142,13 @@ where
         let path = self.plugin_path(id);
         match tokio::fs::read(path).await {
             Ok(bytes) => {
-                let value = self.format.de::<serde_json::Value>(&bytes)?;
-                Ok(Some(decode_stored_plugin_config(id, value, false)?))
+                let config = self.format.de::<serde_json::Value>(&bytes).and_then(|value| decode_stored_plugin_config(id, value, false)).map_err(|error| -> BoxError {
+                    Box::new(crate::service::InvalidConfigItem {
+                        name: id.to_string(),
+                        error: error.to_string(),
+                    })
+                })?;
+                Ok(Some(config))
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error.into()),
@@ -150,8 +159,10 @@ where
     pub async fn collect_plugin_configs(&self) -> Result<Vec<PluginConfig>, BoxError> {
         let ext = self.format.extension();
         let mut plugins = Vec::new();
-        let Ok(mut plugin_dir) = tokio::fs::read_dir(self.plugin_dir()).await.inspect_err(|error| tracing::debug!("fail to read plugin dir {error}")) else {
-            return Ok(plugins);
+        let mut plugin_dir = match tokio::fs::read_dir(self.plugin_dir()).await {
+            Ok(directory) => directory,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(plugins),
+            Err(error) => return Err(error.into()),
         };
         while let Some(entry) = plugin_dir.next_entry().await? {
             let path = entry.path();
@@ -183,35 +194,37 @@ where
     }
 
     pub async fn collect_gateway_item_config(&self, gateway_name: &str) -> Result<Option<ConfigItem>, BoxError> {
-        let dir_path = self.gateway_dir();
         let ext = self.format.extension();
-        // 1. retrieve <gateway_name>.<ext>
-        let mut main_config_path = self.gateway_main_config_path(gateway_name);
-        if !main_config_path.exists() {
-            // 2. module config <gateway_name>/config.<ext>
-            main_config_path = dir_path.join(gateway_name).with_extension(ext);
-        }
-        if !main_config_path.exists() {
+        let Some(mut main_config) = self.read_gateway_config(gateway_name).await? else {
             return Ok(None);
-        }
-        let mut main_config: ConfigItem = self.format.de(&tokio::fs::read(&main_config_path).await?)?;
-        // 3. collect route config
-        let route_dir_path = self.routes_dir(gateway_name);
-        if route_dir_path.exists() {
-            let mut route_dir = tokio::fs::read_dir(self.routes_dir(gateway_name)).await?;
+        };
+        let route_dir = match tokio::fs::read_dir(self.routes_dir(gateway_name)).await {
+            Ok(directory) => Some(directory),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+        if let Some(mut route_dir) = route_dir {
             while let Some(entry) = route_dir.next_entry().await? {
                 let path = entry.path();
                 if path.is_file() && path.extension() == Some(ext) {
                     let Some(route_name) = path.file_stem().and_then(OsStr::to_str) else { continue };
-                    if let Ok(route) =
-                        self.format.de::<spacegate_model::SgRoute>(&tokio::fs::read(&path).await?).inspect_err(|e| tracing::debug!("fail to read route config {path:?}: {e}"))
-                    {
-                        main_config.routes.insert(route_name.to_string(), route);
-                    }
+                    let route = self.format.de::<spacegate_model::SgRoute>(&tokio::fs::read(&path).await?)?;
+                    main_config.routes.insert(route_name.to_string(), route);
                 }
             }
         }
         Ok(Some(main_config))
+    }
+
+    pub(crate) async fn read_gateway_config(&self, gateway_name: &str) -> Result<Option<ConfigItem>, BoxError> {
+        for path in [self.gateway_main_config_path(gateway_name), self.legacy_gateway_config_path(gateway_name)] {
+            match tokio::fs::read(path).await {
+                Ok(bytes) => return Ok(Some(self.format.de(&bytes)?)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(None)
     }
 
     pub async fn retrieve_cached<M, T>(&self, map: M) -> BoxResult<T>
@@ -385,6 +398,42 @@ mod tests {
             ..Default::default()
         }
         .into()
+    }
+
+    #[test]
+    fn route_report_separates_bad_items_and_propagates_io_errors() {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            let dir = temp_config_dir("route-report");
+            let backend = Fs::new(&dir, Json::default());
+            backend.create_config_item_gateway("edge", test_gateway("edge")).await.unwrap();
+            backend.create_config_item_route("edge", "good", test_route("good")).await.unwrap();
+            fs::write(backend.route_path("edge", "bad"), b"not-json").unwrap();
+            let report = backend.retrieve_config_item_route_report("edge").await.unwrap();
+            assert!(report.routes.contains_key("good"));
+            assert_eq!(report.invalid_routes[0].name, "bad");
+            assert!(backend.retrieve_config_item_all_routes("edge").await.is_err());
+            fs::remove_dir_all(backend.routes_dir("edge")).unwrap();
+            fs::write(backend.routes_dir("edge"), b"not-a-directory").unwrap();
+            assert!(backend.retrieve_config_item_route_report("edge").await.is_err());
+            fs::remove_dir_all(dir).unwrap();
+        });
+    }
+
+    #[test]
+    fn invalid_writes_do_not_modify_persisted_config() {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            let directory = temp_config_dir("write-validation");
+            let backend = Fs::new(&directory, Json::default());
+            backend.create_config_item_gateway("edge", test_gateway("edge")).await.unwrap();
+            backend.create_config_item_route("edge", "orders", test_route("orders")).await.unwrap();
+            let original = fs::read(backend.route_path("edge", "orders")).unwrap();
+            assert!(backend.update_config_item_route("edge", "orders", test_route("")).await.is_err());
+            assert_eq!(fs::read(backend.route_path("edge", "orders")).unwrap(), original);
+            assert!(backend.create_config_item_gateway("../bad", test_gateway("../bad")).await.is_err());
+            assert!(backend.create_plugin(PluginConfig::new(named_wasm("bad"), json!(false))).await.is_err());
+            assert!(!backend.plugin_path(&named_wasm("bad")).exists());
+            fs::remove_dir_all(directory).unwrap();
+        });
     }
 
     #[test]

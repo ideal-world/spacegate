@@ -111,7 +111,7 @@ fn collect_http_route(
                                     version.replace(Version::HTTP_11);
                                 }
                             }
-                            global_batch_mount_plugin(plugins, &mut layer, mount_index);
+                            global_batch_mount_plugin(plugins, &mut layer, mount_index)?;
                             Result::<_, BoxError>::Ok(layer)
                         })
                         .collect::<Result<Vec<_>, _>>()?;
@@ -130,13 +130,14 @@ fn collect_http_route(
                         });
                     }
                     let mut layer = builder.build();
-                    global_batch_mount_plugin(route_rule.plugins, &mut layer, mount_index);
+                    global_batch_mount_plugin(route_rule.plugins, &mut layer, mount_index)?;
                     Result::<_, BoxError>::Ok(layer)
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             let mut layer =
                 spacegate_kernel::service::http_route::HttpRoute::builder().hostnames(route.hostnames.unwrap_or_default()).rules(rules).priority(route.priority).build();
-            global_batch_mount_plugin(plugins, &mut layer, mount_index);
+            layer.name = name.clone();
+            global_batch_mount_plugin(plugins, &mut layer, mount_index)?;
             Ok((name, layer))
         })
         .collect::<Result<HashMap<String, _>, _>>()
@@ -216,15 +217,8 @@ pub(crate) fn create_service(item: ConfigItem, reloader: Reloader<HttpRouterServ
         builder = builder.x_request_id(enable);
     }
     let mut layer = builder.http_routers(routes).http_route_reloader(reloader).build();
-    global_batch_mount_plugin(plugins, &mut layer, MountPointIndex::Gateway { gateway: gateway_name });
+    global_batch_mount_plugin(plugins, &mut layer, MountPointIndex::Gateway { gateway: gateway_name })?;
     let service = layer.as_service();
-    Ok(service)
-}
-
-/// create a new sg gateway route, which can be sent to reloader
-pub(crate) fn create_router_service(gateway_name: Arc<str>, http_routes: BTreeMap<String, SgRoute>) -> Result<HttpRouterService, BoxError> {
-    let routes = collect_http_route(gateway_name, http_routes.clone())?;
-    let service = create_http_router(routes.values(), default_gateway_route_fallback());
     Ok(service)
 }
 
@@ -242,6 +236,16 @@ pub struct RunningSgGateway {
     handle: tokio::task::JoinHandle<()>,
     pub reloader: Reloader<HttpRouterService>,
     shutdown_timeout: Duration,
+    pub last_known_good_routes: BTreeMap<String, SgRoute>,
+    compiled_routes: BTreeMap<String, Arc<spacegate_kernel::service::http_route::HttpRoute>>,
+    pub config_status: spacegate_config::service::GatewayConfigStatus,
+    pub gateway_config: spacegate_config::SgGateway,
+}
+
+#[derive(Clone)]
+pub(crate) struct GatewayRouteSnapshot {
+    routes: BTreeMap<String, SgRoute>,
+    compiled: BTreeMap<String, Arc<spacegate_kernel::service::http_route::HttpRoute>>,
 }
 impl std::fmt::Debug for RunningSgGateway {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -258,7 +262,10 @@ impl RunningSgGateway {
                 display_name: None,
                 spec,
             }) {
+                crate::config::record_plugin_error(&id, &err);
                 tracing::error!("[SG.Config] fail to init plugin [{id}]: {err}", id = id.to_string());
+            } else {
+                crate::config::clear_plugin_error(&id);
             }
         }
         for (name, item) in config.gateways {
@@ -301,24 +308,79 @@ impl RunningSgGateway {
     }
 
     pub fn global_update(gateway_name: impl AsRef<str>, http_routes: BTreeMap<String, SgRoute>) -> Result<(), BoxError> {
-        let gateway_name = gateway_name.as_ref();
-        let service = create_router_service(gateway_name.to_string().into(), http_routes)?;
-        let reloader = {
-            let store = Self::global_store();
-            let global_store = store.lock().expect("poisoned lock");
-            if let Some(gw) = global_store.get(gateway_name) {
-                gw.reloader.clone()
-            } else {
-                warn!("no such gateway in global repository: {gateway_name}");
-                return Ok(());
-            }
-        };
-        reloader.reload(service);
+        Self::global_update_report(
+            gateway_name.as_ref(),
+            spacegate_config::service::RouteLoadReport {
+                routes: http_routes,
+                invalid_routes: Vec::new(),
+            },
+        )
+    }
+
+    pub fn global_update_report(gateway_name: &str, report: spacegate_config::service::RouteLoadReport) -> Result<(), BoxError> {
+        let store = Self::global_store();
+        let mut store = store.lock().expect("gateway store lock");
+        let gateway = store.get_mut(gateway_name).ok_or_else(|| format!("gateway {gateway_name} not running"))?;
+        gateway.reload_routes(report);
         Ok(())
+    }
+
+    pub fn reload_routes(&mut self, report: spacegate_config::service::RouteLoadReport) {
+        use spacegate_config::service::{InvalidConfigItem, RouteReloadIssue};
+        let mut routes = BTreeMap::new();
+        let mut compiled = BTreeMap::new();
+        let mut invalid = report.invalid_routes;
+        for (name, route) in report.routes {
+            let result = spacegate_config::service::validate_route(&self.gateway_name, &name, &route)
+                .and_then(|()| collect_http_route(self.gateway_name.clone(), [(name.clone(), route.clone())]));
+            match result {
+                Ok(mut entries) => {
+                    compiled.insert(name.clone(), Arc::new(entries.remove(&name).expect("compiled route")));
+                    routes.insert(name, route);
+                }
+                Err(error) => invalid.push(InvalidConfigItem { name, error: error.to_string() }),
+            }
+        }
+        let mut issues = Vec::new();
+        for issue in invalid {
+            let fallback = self.compiled_routes.get(&issue.name).zip(self.last_known_good_routes.get(&issue.name));
+            let using_lkg = fallback.is_some();
+            tracing::error!(gateway = %self.gateway_name, route = %issue.name, error = %issue.error, using_lkg, "Route reload failed");
+            if let Some((previous_compiled, previous_route)) = fallback {
+                routes.insert(issue.name.clone(), previous_route.clone());
+                compiled.insert(issue.name.clone(), previous_compiled.clone());
+            }
+            issues.push(RouteReloadIssue {
+                route: issue.name,
+                error: issue.error,
+                using_lkg,
+            });
+        }
+        self.reloader.reload(create_http_router(compiled.values().map(Arc::as_ref), default_gateway_route_fallback()));
+        self.last_known_good_routes = routes;
+        self.compiled_routes = compiled;
+        issues.sort_by(|left, right| left.route.cmp(&right.route));
+        self.config_status = spacegate_config::service::GatewayConfigStatus {
+            routes: issues,
+            ..Default::default()
+        };
+    }
+
+    pub(crate) fn route_snapshot(&self) -> GatewayRouteSnapshot {
+        GatewayRouteSnapshot {
+            routes: self.last_known_good_routes.clone(),
+            compiled: self.compiled_routes.clone(),
+        }
+    }
+
+    pub(crate) fn restore_route_snapshot(&mut self, snapshot: GatewayRouteSnapshot) {
+        self.last_known_good_routes = snapshot.routes;
+        self.compiled_routes = snapshot.compiled;
+        self.reloader.reload(create_http_router(self.compiled_routes.values().map(Arc::as_ref), default_gateway_route_fallback()));
     }
     /// Start a gateway from plugins and http_routes
     #[instrument(fields(gateway=%config_item.gateway.name), skip_all, err)]
-    pub fn create(config_item: ConfigItem, cancel_token: CancellationToken) -> Result<Self, BoxError> {
+    pub fn create(mut config_item: ConfigItem, cancel_token: CancellationToken) -> Result<Self, BoxError> {
         #[allow(unused_mut)]
         // let mut builder_ext = hyper::http::Extensions::new();
         #[cfg(feature = "cache")]
@@ -344,7 +406,11 @@ impl RunningSgGateway {
         tracing::info!("[SG.Server] start gateway");
         let reloader = <Reloader<HttpRouterService>>::default();
         let gateway = config_item.gateway.clone();
+        let last_known_good_routes = std::mem::take(&mut config_item.routes);
+        let compiled_routes =
+            collect_http_route(gateway.name.clone().into(), last_known_good_routes.clone())?.into_iter().map(|(name, route)| (name, Arc::new(route))).collect::<BTreeMap<_, _>>();
         let service = create_service(config_item, reloader.clone())?;
+        reloader.reload(create_http_router(compiled_routes.values().map(Arc::as_ref), default_gateway_route_fallback()));
         if gateway.listeners.is_empty() {
             error!("[SG.Server] Missing Listeners");
         }
@@ -436,6 +502,10 @@ impl RunningSgGateway {
             handle,
             shutdown_timeout: Duration::from_secs(10),
             reloader,
+            last_known_good_routes,
+            compiled_routes,
+            config_status: Default::default(),
+            gateway_config: gateway,
         })
     }
 
@@ -461,7 +531,223 @@ impl RunningSgGateway {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use spacegate_config::{PluginBinding, PluginInstanceName, SgBackendRef, SgMcpLegacySse};
+    use spacegate_config::{PluginBinding, PluginInstanceName, SgBackendRef, SgHttpRoute, SgHttpRouteRule, SgMcpLegacySse};
+    use spacegate_plugin::Plugin;
+
+    struct RequiredAuth;
+    impl spacegate_plugin::Plugin for RequiredAuth {
+        const CODE: &'static str = "reload-test-required-auth";
+        async fn call(&self, _request: spacegate_plugin::SgRequest, _inner: spacegate_plugin::Inner) -> Result<spacegate_plugin::SgResponse, BoxError> {
+            Ok(hyper::Response::builder().status(403).body(spacegate_kernel::SgBody::empty()).unwrap())
+        }
+        fn create(_config: PluginConfig) -> Result<Self, BoxError> {
+            Ok(Self)
+        }
+    }
+
+    struct StartupFailurePlugin;
+    impl spacegate_plugin::Plugin for StartupFailurePlugin {
+        const CODE: &'static str = "startup-init-failure";
+        async fn call(&self, _request: spacegate_plugin::SgRequest, _inner: spacegate_plugin::Inner) -> Result<spacegate_plugin::SgResponse, BoxError> {
+            Ok(hyper::Response::builder().status(500).body(spacegate_kernel::SgBody::empty()).unwrap())
+        }
+        fn create(_config: PluginConfig) -> Result<Self, BoxError> {
+            Err("startup plugin initialization failed".into())
+        }
+    }
+
+    #[tokio::test]
+    async fn startup_plugin_failure_is_reported_and_referenced_route_is_not_mounted() {
+        let _guard = crate::config::TEST_CONFIG_LOCK.lock().await;
+        use spacegate_config::PluginInstanceMap;
+
+        StartupFailurePlugin::register(PluginRepository::global());
+        let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let gateway_name = format!("startup-plugin-failure-{unique}");
+        let plugin_id = spacegate_config::PluginInstanceId::new(StartupFailurePlugin::CODE, PluginInstanceName::named(format!("instance-{unique}")));
+        let route_name = "protected".to_string();
+        let route = SgHttpRoute {
+            route_name: route_name.clone(),
+            plugins: vec![plugin_id.clone().into()],
+            rules: vec![SgHttpRouteRule {
+                matches: Some(vec![SgHttpRouteMatch {
+                    path: Some(SgHttpPathMatch::Exact {
+                        value: "/protected".into(),
+                        replace: None,
+                    }),
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+        .into();
+        let mut item = ConfigItem::default();
+        item.gateway.name = gateway_name.clone();
+        item.routes.insert(route_name, route);
+        let config = Config {
+            gateways: [(gateway_name.clone(), item)].into(),
+            plugins: PluginInstanceMap::from_config_vec(vec![PluginConfig::new(plugin_id.clone(), spacegate_plugin::serde_json::json!({}))]),
+            ..Default::default()
+        };
+
+        RunningSgGateway::global_init(config, CancellationToken::new()).await;
+
+        let snapshot = crate::config::config_status_snapshot();
+        let plugin_error = snapshot["plugins"][plugin_id.to_string()].as_str().expect("startup plugin error");
+        assert!(plugin_error.contains("startup plugin initialization failed"), "unexpected plugin error: {plugin_error}");
+        assert!(
+            !RunningSgGateway::global_store().lock().unwrap().contains_key(&gateway_name),
+            "failed plugin route was mounted without its plugin"
+        );
+
+        crate::config::clear_plugin_error(&plugin_id);
+    }
+
+    pub(crate) fn reload_test_route(name: &str, path: &str, port: u16) -> SgRoute {
+        spacegate_config::SgHttpRoute {
+            route_name: name.into(),
+            rules: vec![spacegate_config::SgHttpRouteRule {
+                matches: Some(vec![SgHttpRouteMatch {
+                    path: Some(SgHttpPathMatch::Exact {
+                        value: path.into(),
+                        replace: None,
+                    }),
+                    ..Default::default()
+                }]),
+                backends: vec![SgBackendRef {
+                    host: BackendHost::Host { host: "127.0.0.1".into() },
+                    port: Some(port),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+        .into()
+    }
+
+    async fn request_status(gateway: &RunningSgGateway, path: &str) -> u16 {
+        use hyper::service::Service;
+        let future = {
+            let router = gateway.reloader.service.get().unwrap().read().unwrap();
+            router.call(hyper::Request::builder().uri(format!("http://localhost{path}")).body(spacegate_kernel::SgBody::empty()).unwrap())
+        };
+        future.await.unwrap().status().as_u16()
+    }
+
+    async fn backend_with_status(status: u16) -> (u16, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let task = tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut socket = BufReader::new(socket);
+                    loop {
+                        let mut line = String::new();
+                        if socket.read_line(&mut line).await.unwrap() == 0 {
+                            return;
+                        }
+                        if line == "\r\n" {
+                            break;
+                        }
+                    }
+                    socket.get_mut().write_all(format!("HTTP/1.1 {status} OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+                });
+            }
+        });
+        (port, task)
+    }
+
+    #[tokio::test]
+    async fn partial_reload_keeps_lkg_applies_good_route_skips_new_invalid_and_recovers() {
+        use spacegate_config::service::{InvalidConfigItem, RouteLoadReport};
+        let (old_port, old_backend) = backend_with_status(201).await;
+        let (new_port, new_backend) = backend_with_status(202).await;
+        let mut item = ConfigItem::default();
+        item.gateway.name = "partial-reload".into();
+        item.routes.insert("route-good".into(), reload_test_route("route-good", "/good-v1", old_port));
+        item.routes.insert("route-bad".into(), reload_test_route("route-bad", "/bad-v1", old_port));
+        let mut gateway = RunningSgGateway::create(item, CancellationToken::new()).unwrap();
+        assert_eq!(request_status(&gateway, "/bad-v1").await, 201);
+        gateway.reload_routes(RouteLoadReport {
+            routes: [("route-good".into(), reload_test_route("route-good", "/good-v2", new_port))].into(),
+            invalid_routes: vec![
+                InvalidConfigItem {
+                    name: "route-bad".into(),
+                    error: "invalid JSON".into(),
+                },
+                InvalidConfigItem {
+                    name: "route-new".into(),
+                    error: "invalid JSON".into(),
+                },
+            ],
+        });
+        assert_eq!(request_status(&gateway, "/good-v1").await, 404);
+        assert_eq!(request_status(&gateway, "/good-v2").await, 202);
+        assert_eq!(request_status(&gateway, "/bad-v1").await, 201);
+        assert!(gateway.config_status.routes.iter().any(|issue| issue.route == "route-bad" && issue.using_lkg));
+        assert!(gateway.config_status.routes.iter().any(|issue| issue.route == "route-new" && !issue.using_lkg));
+        assert!(!gateway.last_known_good_routes.contains_key("route-new"));
+        gateway.reload_routes(RouteLoadReport {
+            routes: [
+                ("route-good".into(), reload_test_route("route-good", "/good-v2", new_port)),
+                ("route-bad".into(), reload_test_route("route-bad", "/bad-v2", new_port)),
+            ]
+            .into(),
+            invalid_routes: Vec::new(),
+        });
+        assert_eq!(request_status(&gateway, "/bad-v1").await, 404);
+        assert_eq!(request_status(&gateway, "/bad-v2").await, 202);
+        assert!(gateway.config_status.routes.is_empty());
+        gateway.shutdown().await;
+        old_backend.abort();
+        new_backend.abort();
+    }
+
+    #[tokio::test]
+    async fn failed_plugin_mount_and_compile_keep_previous_compiled_route() {
+        use spacegate_config::service::RouteLoadReport;
+        use spacegate_plugin::Plugin;
+        RequiredAuth::register(PluginRepository::global());
+        let id = spacegate_config::PluginInstanceId::new(RequiredAuth::CODE, PluginInstanceName::mono());
+        PluginRepository::global().create_or_update_instance(PluginConfig::new(id.clone(), spacegate_plugin::serde_json::json!({}))).unwrap();
+        let mut item = ConfigItem::default();
+        item.gateway.name = "secure-reload".into();
+        let mut original = reload_test_route("protected", "/old", 1);
+        if let SgRoute::Http(route) = &mut original {
+            route.plugins.push(id.clone().into());
+        }
+        item.routes.insert("protected".into(), original);
+        let mut gateway = RunningSgGateway::create(item, CancellationToken::new()).unwrap();
+        let old_compiled = gateway.compiled_routes["protected"].clone();
+        let mut invalid = reload_test_route("protected", "/unprotected", 2);
+        if let SgRoute::Http(route) = &mut invalid {
+            route.plugins.push(PluginBinding::new("unknown-required-auth", PluginInstanceName::mono(), 0));
+        }
+        gateway.reload_routes(RouteLoadReport {
+            routes: [("protected".into(), invalid)].into(),
+            invalid_routes: Vec::new(),
+        });
+        assert!(Arc::ptr_eq(&gateway.compiled_routes["protected"], &old_compiled));
+        assert_eq!(request_status(&gateway, "/old").await, 403);
+        assert_eq!(request_status(&gateway, "/unprotected").await, 404);
+        assert!(gateway.config_status.routes[0].using_lkg);
+        assert!(gateway.config_status.routes[0].error.contains("unknown-required-auth"));
+        let mut invalid = reload_test_route("protected", "/bad-regex", 1);
+        if let SgRoute::Http(route) = &mut invalid {
+            route.rules[0].matches.as_mut().unwrap()[0].path = Some(SgHttpPathMatch::RegExp { value: "[".into(), replace: None });
+        }
+        gateway.reload_routes(RouteLoadReport {
+            routes: [("protected".into(), invalid)].into(),
+            invalid_routes: Vec::new(),
+        });
+        assert_eq!(request_status(&gateway, "/old").await, 403);
+        assert!(Arc::ptr_eq(&gateway.compiled_routes["protected"], &old_compiled));
+        gateway.shutdown().await;
+        PluginRepository::global().remove_instance(&id).unwrap();
+    }
 
     fn backend() -> SgBackendRef {
         SgBackendRef {

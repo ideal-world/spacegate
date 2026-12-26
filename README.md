@@ -207,6 +207,35 @@ This project is based on the ``Rust`` language and uses ``hyper`` as the base ne
 - [Wasm Hello Plugin (Proxy-Wasm)](./examples/wasm-hello/README.md): Minimal Proxy-Wasm plugin (`.wasm`) guide and example (see also [Wasm Plugins Workspace](./plugins/wasm/README.md)).
 - [Simple Gateway](./examples/local-simple/): A simple gateway based on spacegate-shell.
 
+## Configuration synchronization diagnostics
+
+With the `ext-axum` feature, `GET /control/config-status` returns the process's
+current configuration synchronization state. `GET /health` retains its boolean
+response for existing callers. The status response includes:
+
+- `degraded`, `last_error`, and `retry_pending` for reload failures and retries.
+- `listener.connected`, `last_error`, `reconnect_count` (connection attempts),
+  `last_sync_at` (Unix seconds), and `resync_pending` for Redis synchronization.
+- `gateways.<name>.routes`, containing each failed route's `route`, `error`, and
+  `using_lkg`; gateway storage failures also expose `last_error` and `retry_pending`.
+- `plugins`, mapping plugin identities to decode or construction errors.
+
+Redis subscribes before reading its startup snapshot. Lost subscriptions reconnect
+with delays capped at five seconds and request a full resync after subscribing.
+Reload storage failures preserve the running route table and retry automatically.
+Valid routes continue updating when an individual route fails validation or plugin
+mounting. That route retains its previous compiled service and plugin chain, or is
+skipped if it has no healthy previous version. A successful reload clears repaired
+items from the diagnostics. Full resync reads configuration before replacing live
+gateways.
+
+Configuration writes validate identities, plugin spec object shape, and route
+match syntax before persistence. Plugin-specific constructors run in the runtime
+plugin repository; their failures use the same route fallback and diagnostics.
+Generic storage backends can report per-item failures through `RouteLoadReport`
+and `PluginLoadReport`; storage and I/O failures remain errors rather than partial
+successful reads.
+
 # 📦 Components
 
 | Crate                         | Type | Description                                                                        | 

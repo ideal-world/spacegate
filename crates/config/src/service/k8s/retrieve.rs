@@ -259,7 +259,18 @@ impl K8s {
         } else {
             SgTargetKind::Httpspaceroute.into()
         };
-        let priority = httpspace_route.annotations().get(crate::constants::ANNOTATION_RESOURCE_PRIORITY).and_then(|a| a.parse::<i16>().ok()).unwrap_or(0);
+        let priority = httpspace_route
+            .annotations()
+            .get(crate::constants::ANNOTATION_RESOURCE_PRIORITY)
+            .map(|value| value.parse::<i16>())
+            .transpose()
+            .map_err(|error| -> BoxError {
+                Box::new(crate::service::InvalidConfigItem {
+                    name: route_name.clone(),
+                    error: error.to_string(),
+                })
+            })?
+            .unwrap_or(0);
         let plugins = self
             .retrieve_config_item_filters(K8sSgFilterSpecTargetRef {
                 kind,
@@ -275,10 +286,16 @@ impl K8s {
                 .spec
                 .rules
                 .map(|r_vec| r_vec.into_iter().map(SgHttpRouteRule::from_kube_httproute).collect::<Result<Vec<_>, BoxError>>())
-                .transpose()?
+                .transpose()
+                .map_err(|error| -> BoxError {
+                    Box::new(crate::service::InvalidConfigItem {
+                        name: route_name.clone(),
+                        error: error.to_string(),
+                    })
+                })?
                 .unwrap_or_default(),
             priority,
-            route_name,
+            route_name: route_name.clone(),
         };
         self.apply_higress_wasm_route_plugins(&mut route, namespace).await?;
         Ok(route)
@@ -301,7 +318,7 @@ impl K8s {
             .await?;
         let mut route = SgMcpRoute {
             kind: SgRouteKind::McpRoute,
-            route_name,
+            route_name: route_name.clone(),
             hostnames: mcp_route.spec.hostnames,
             transport: mcp_route.spec.transport,
             path: mcp_route.spec.path,
@@ -311,7 +328,13 @@ impl K8s {
                 .backend_refs
                 .into_iter()
                 .filter_map(|backend| spacegate_model::SgBackendRef::from_kube_httproute(backend).transpose())
-                .collect::<BoxResult<Vec<_>>>()?,
+                .collect::<BoxResult<Vec<_>>>()
+                .map_err(|error| -> BoxError {
+                    Box::new(crate::service::InvalidConfigItem {
+                        name: route_name.clone(),
+                        error: error.to_string(),
+                    })
+                })?,
             plugins,
             timeout_mode: mcp_route.spec.timeout_mode,
             session_affinity: mcp_route.spec.session_affinity,

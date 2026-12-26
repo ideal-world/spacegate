@@ -12,6 +12,7 @@ where
     F: ConfigFormat + Send + Sync,
 {
     async fn update_plugin(&self, config: PluginConfig) -> Result<(), BoxError> {
+        crate::service::validate_plugin(&config)?;
         // 仅更新单个插件 JSON，避免 modify_cached 清空整棵配置树（Docker 共享挂载会 EBUSY/EROFS）
         tokio::fs::create_dir_all(self.plugin_dir()).await?;
         let path = self.plugin_path(&config.id);
@@ -20,6 +21,7 @@ where
         Ok(())
     }
     async fn update_config_item_gateway(&self, gateway_name: &str, gateway: SgGateway) -> Result<(), BoxError> {
+        crate::service::validate_gateway(gateway_name, &gateway)?;
         let Some(path) = self.existing_gateway_config_path(gateway_name) else {
             return Err("item not exists".into());
         };
@@ -31,6 +33,7 @@ where
         Ok(())
     }
     async fn update_config_item_route(&self, gateway_name: &str, route_name: &str, route: SgRoute) -> Result<(), BoxError> {
+        crate::service::validate_route(gateway_name, route_name, &route)?;
         if self.existing_gateway_config_path(gateway_name).is_none() {
             return Err("item not exists".into());
         }
@@ -43,6 +46,7 @@ where
     }
 
     async fn update_config_item(&self, gateway_name: &str, item: ConfigItem) -> Result<(), BoxError> {
+        crate::service::validate_item(gateway_name, &item)?;
         self.modify_cached(|config| {
             if let Some(prev_item) = config.gateways.get_mut(gateway_name) {
                 *prev_item = item;
@@ -54,6 +58,7 @@ where
         .await
     }
     async fn update_config(&self, config: Config) -> Result<(), BoxError> {
+        crate::service::validate_config(&config)?;
         self.modify_cached(|prev_config| {
             *prev_config = config;
             Ok(())

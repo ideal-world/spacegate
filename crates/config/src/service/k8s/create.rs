@@ -17,7 +17,8 @@ use super::{
 };
 
 impl Create for K8s {
-    async fn create_config_item_gateway(&self, _gateway_name: &str, gateway: crate::model::SgGateway) -> BoxResult<()> {
+    async fn create_config_item_gateway(&self, gateway_name: &str, gateway: crate::model::SgGateway) -> BoxResult<()> {
+        crate::service::validate_gateway(gateway_name, &gateway)?;
         let (gateway, secret, plugin_ids) = gateway.to_kube_gateway(&self.namespace, &self.gateway_class_name);
 
         let gateway_api: Api<Gateway> = self.get_namespace_api();
@@ -36,6 +37,7 @@ impl Create for K8s {
     }
 
     async fn create_config_item_route(&self, gateway_name: &str, route_name: &str, route: crate::model::SgRoute) -> BoxResult<()> {
+        crate::service::validate_route(gateway_name, route_name, &route)?;
         let route = route.to_kube_route(gateway_name, route_name, &self.namespace);
         let target_ref = route.to_target_ref();
         match &route {
@@ -57,6 +59,7 @@ impl Create for K8s {
     }
 
     async fn create_plugin(&self, config: PluginConfig) -> Result<(), BoxError> {
+        crate::service::validate_plugin(&config)?;
         let filter = config.id.to_singe_filter(config.spec, config.display_name, None, &self.namespace);
 
         if let Some(filter) = filter {

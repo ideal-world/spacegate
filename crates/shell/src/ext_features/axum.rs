@@ -13,7 +13,10 @@ pub fn shell_routers(router: Router) -> Router {
 }
 
 pub fn control_routes() -> Router {
-    let router = Router::new().route("/push_event", post(event)).route("/observability", axum::routing::get(observability));
+    let router = Router::new()
+        .route("/push_event", post(event))
+        .route("/observability", axum::routing::get(observability))
+        .route("/config-status", axum::routing::get(|| async { Json(crate::config::config_status_snapshot()) }));
     #[cfg(feature = "plugin-dylib")]
     let router = router.route("/reload_dylibs", post(reload_dylibs));
     router
@@ -118,9 +121,27 @@ pub async fn event(state: Extension<App>, event: Json<ListenEvent>) -> Result<()
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn config_status_returns_structured_diagnostics_and_health_remains_compatible() {
+        let _guard = crate::config::TEST_CONFIG_LOCK.lock().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            axum::serve(listener, shell_routers(Router::new())).await.unwrap();
+        });
+        let status = reqwest::get(format!("http://{address}/control/config-status")).await.unwrap();
+        assert_eq!(status.status(), 200);
+        let body = status.text().await.unwrap();
+        let snapshot: spacegate_plugin::serde_json::Value = spacegate_plugin::serde_json::from_str(&body).unwrap();
+        assert!(snapshot.get("degraded").is_some() && snapshot.get("listener").is_some() && snapshot.get("gateways").is_some());
+        assert_eq!(reqwest::get(format!("http://{address}/health")).await.unwrap().text().await.unwrap(), "true");
+        task.abort();
+    }
+
     /// 页面只能得到进程已初始化的快照，不能读取保存值或当前环境来冒充生效值。
     #[tokio::test]
     async fn runtime_observability_is_frozen_and_redacts_endpoint_credentials() {
+        let _guard = crate::config::TEST_CONFIG_LOCK.lock().await;
         let mut config = spacegate_config::model::ObservabilityConfig::default();
         config.service_name = "runtime-service".into();
         config.otlp_endpoint = "https://user:private@collector:4317/otlp?token=private#private".into();

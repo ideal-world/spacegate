@@ -18,6 +18,147 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use spacegate_model::*;
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InvalidConfigItem {
+    pub name: String,
+    pub error: String,
+}
+
+impl Display for InvalidConfigItem {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "invalid config item {}: {}", self.name, self.error)
+    }
+}
+
+impl Error for InvalidConfigItem {}
+
+#[derive(Debug, Default)]
+pub struct RouteLoadReport {
+    pub routes: BTreeMap<String, SgRoute>,
+    pub invalid_routes: Vec<InvalidConfigItem>,
+}
+
+#[derive(Debug, Default)]
+pub struct PluginLoadReport {
+    pub plugins: Vec<PluginConfig>,
+    pub invalid_plugins: Vec<InvalidConfigItem>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RouteReloadIssue {
+    pub route: String,
+    pub error: String,
+    pub using_lkg: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GatewayConfigStatus {
+    pub routes: Vec<RouteReloadIssue>,
+    pub last_error: Option<String>,
+    pub retry_pending: bool,
+}
+
+pub fn validate_name(name: &str) -> Result<(), BoxError> {
+    if name.is_empty() || name.trim() != name || name == "." || name == ".." || name.chars().any(|character| character.is_control() || matches!(character, '/' | '\\')) {
+        return Err(format!("invalid config name: {name:?}").into());
+    }
+    Ok(())
+}
+
+pub fn validate_plugin_id(id: &PluginInstanceId) -> Result<(), BoxError> {
+    validate_name(&id.code)?;
+    match &id.name {
+        PluginInstanceName::Named { name } => validate_name(name)?,
+        PluginInstanceName::Anon { uid } => validate_name(uid)?,
+        PluginInstanceName::Mono => {}
+    }
+    Ok(())
+}
+
+pub fn validate_plugin(config: &PluginConfig) -> Result<(), BoxError> {
+    validate_plugin_id(&config.id)?;
+    if !config.spec.is_object() {
+        return Err("plugin spec must be an object".into());
+    }
+    Ok(())
+}
+
+pub fn validate_gateway(name: &str, gateway: &SgGateway) -> Result<(), BoxError> {
+    validate_name(name)?;
+    if gateway.name != name {
+        return Err("gateway payload name does not match storage key".into());
+    }
+    for binding in &gateway.plugins {
+        validate_plugin_id(&binding.id)?;
+    }
+    Ok(())
+}
+
+pub fn validate_route(gateway: &str, name: &str, route: &SgRoute) -> Result<(), BoxError> {
+    validate_name(gateway)?;
+    validate_name(name)?;
+    validate_name(route.route_name())?;
+    let mut plugin_error = None;
+    route.clone().map_plugins(|binding| {
+        if let Err(error) = validate_plugin_id(&binding.id) {
+            plugin_error = Some(error);
+        }
+        binding
+    });
+    if let Some(error) = plugin_error {
+        return Err(error);
+    }
+    if let SgRoute::Http(route) = route {
+        for matcher in route.rules.iter().flat_map(|rule| rule.matches.iter().flatten()) {
+            if let Some(SgHttpPathMatch::RegExp { value, .. }) = &matcher.path {
+                regex::Regex::new(value)?;
+            }
+            for header in matcher.header.iter().flatten() {
+                match header {
+                    SgHttpHeaderMatch::Exact { name, value, replace } => {
+                        hyper::header::HeaderName::from_bytes(name.as_bytes())?;
+                        hyper::header::HeaderValue::from_str(value)?;
+                        if let Some(value) = replace {
+                            hyper::header::HeaderValue::from_str(value)?;
+                        }
+                    }
+                    SgHttpHeaderMatch::RegExp { name, re, .. } => {
+                        hyper::header::HeaderName::from_bytes(name.as_bytes())?;
+                        regex::Regex::new(re)?;
+                    }
+                }
+            }
+            for query in matcher.query.iter().flatten() {
+                if let SgHttpQueryMatch::Regular { re, .. } = query {
+                    regex::Regex::new(re)?;
+                }
+            }
+            for method in matcher.method.iter().flatten() {
+                hyper::Method::from_bytes(method.0.as_bytes())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_item(name: &str, item: &ConfigItem) -> Result<(), BoxError> {
+    validate_gateway(name, &item.gateway)?;
+    for (route_name, route) in &item.routes {
+        validate_route(name, route_name, route)?;
+    }
+    Ok(())
+}
+
+pub fn validate_config(config: &Config) -> Result<(), BoxError> {
+    for (name, item) in &config.gateways {
+        validate_item(name, item)?;
+    }
+    for plugin in config.plugins.clone().into_config_vec() {
+        validate_plugin(&plugin)?;
+    }
+    Ok(())
+}
+
 const PLUGIN_CONFIG_FORMAT: &str = "plugin_config_v1";
 
 /// 插件配置的版本化持久化信封，用于将管理元数据与运行时 spec 分开保存。
@@ -75,6 +216,7 @@ pub trait Create: Sync + Send {
     fn create_config_item_route(&self, gateway_name: &str, route_name: &str, route: SgRoute) -> impl Future<Output = Result<(), BoxError>> + Send;
     fn create_config_item(&self, name: &str, item: ConfigItem) -> impl Future<Output = Result<(), BoxError>> + Send {
         async move {
+            validate_item(name, &item)?;
             self.create_config_item_gateway(name, item.gateway).await?;
             for (route_name, route) in item.routes {
                 self.create_config_item_route(name, &route_name, route).await?;
@@ -84,6 +226,7 @@ pub trait Create: Sync + Send {
     }
     fn create_config(&self, config: Config) -> impl Future<Output = Result<(), BoxError>> + Send {
         async move {
+            validate_config(&config)?;
             for (name, item) in config.gateways {
                 self.create_config_item(&name, item).await?;
             }
@@ -99,6 +242,7 @@ pub trait Update: Sync + Send {
 
     fn update_config_item(&self, name: &str, item: ConfigItem) -> impl Future<Output = Result<(), BoxError>> + Send {
         async move {
+            validate_item(name, &item)?;
             self.update_config_item_gateway(name, item.gateway).await?;
             for (route_name, route) in item.routes {
                 self.update_config_item_route(name, &route_name, route).await?;
@@ -108,6 +252,7 @@ pub trait Update: Sync + Send {
     }
     fn update_config(&self, config: Config) -> impl Future<Output = Result<(), BoxError>> + Send {
         async move {
+            validate_config(&config)?;
             for (name, item) in config.gateways {
                 self.update_config_item(&name, item).await?;
             }
@@ -176,13 +321,35 @@ pub trait Retrieve: Sync + Send {
     fn retrieve_config_item_route_names(&self, name: &str) -> impl Future<Output = Result<Vec<String>, BoxError>> + Send;
     fn retrieve_config_item_all_routes(&self, name: &str) -> impl Future<Output = Result<BTreeMap<String, SgRoute>, BoxError>> + Send {
         async move {
-            let mut routes = BTreeMap::new();
+            let report = self.retrieve_config_item_route_report(name).await?;
+            if let Some(issue) = report.invalid_routes.into_iter().next() {
+                return Err(Box::new(issue) as BoxError);
+            }
+            Ok(report.routes)
+        }
+    }
+    fn retrieve_config_item_route_report(&self, name: &str) -> impl Future<Output = Result<RouteLoadReport, BoxError>> + Send {
+        async move {
+            let mut report = RouteLoadReport::default();
             for route_name in self.retrieve_config_item_route_names(name).await? {
-                if let Ok(Some(route)) = self.retrieve_config_item_route(name, &route_name).await {
-                    routes.insert(route_name, route);
+                match self.retrieve_config_item_route(name, &route_name).await {
+                    Ok(Some(route)) => match validate_route(name, &route_name, &route) {
+                        Ok(()) => {
+                            report.routes.insert(route_name, route);
+                        }
+                        Err(error) => report.invalid_routes.push(InvalidConfigItem {
+                            name: route_name,
+                            error: error.to_string(),
+                        }),
+                    },
+                    Ok(None) => {}
+                    Err(error) => match error.downcast::<InvalidConfigItem>() {
+                        Ok(issue) => report.invalid_routes.push(*issue),
+                        Err(error) => return Err(error),
+                    },
                 }
             }
-            Ok(routes)
+            Ok(report)
         }
     }
     fn retrieve_config_item(&self, name: &str) -> impl Future<Output = Result<Option<ConfigItem>, BoxError>> + Send {
@@ -217,6 +384,14 @@ pub trait Retrieve: Sync + Send {
         }
     }
     fn retrieve_all_plugins(&self) -> impl Future<Output = Result<Vec<PluginConfig>, BoxError>> + Send;
+    fn retrieve_plugin_report(&self) -> impl Future<Output = Result<PluginLoadReport, BoxError>> + Send {
+        async move {
+            Ok(PluginLoadReport {
+                plugins: self.retrieve_all_plugins().await?,
+                invalid_plugins: Vec::new(),
+            })
+        }
+    }
     fn retrieve_plugin(&self, id: &PluginInstanceId) -> impl Future<Output = Result<Option<PluginConfig>, BoxError>> + Send;
     fn retrieve_plugins_by_code(&self, code: &str) -> impl Future<Output = Result<Vec<PluginConfig>, BoxError>> + Send;
 }
@@ -294,6 +469,7 @@ impl FromStr for ConfigType {
                     id: PluginInstanceId::new(code.to_string(), name),
                 })
             }
+            ["global"] => Ok(Self::Global),
             _ => Err(format!("unknown ConfigType: {}", s).into()),
         }
     }
@@ -328,6 +504,36 @@ impl From<(ConfigType, ConfigEventType)> for ListenEvent {
 
 pub trait Listen: Unpin {
     fn poll_next(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Result<ListenEvent, BoxError>>;
+    fn health(&self) -> Option<ListenerHealth> {
+        None
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ListenerHealthSnapshot {
+    pub connected: bool,
+    pub last_error: Option<String>,
+    pub reconnect_count: u64,
+    pub last_sync_at: Option<u64>,
+    pub resync_pending: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ListenerHealth(std::sync::Arc<std::sync::RwLock<ListenerHealthSnapshot>>);
+
+impl ListenerHealth {
+    pub fn snapshot(&self) -> ListenerHealthSnapshot {
+        self.0.read().expect("listener health lock").clone()
+    }
+    pub fn update(&self, update: impl FnOnce(&mut ListenerHealthSnapshot)) {
+        update(&mut self.0.write().expect("listener health lock"));
+    }
+    pub fn mark_synced(&self) {
+        self.update(|state| {
+            state.last_sync_at = Some(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs());
+            state.resync_pending = false;
+        });
+    }
 }
 
 pub trait ListenExt: Listen {
@@ -359,6 +565,9 @@ where
             return l0;
         }
         self.l1.poll_next(cx)
+    }
+    fn health(&self) -> Option<ListenerHealth> {
+        self.l0.health().or_else(|| self.l1.health())
     }
 }
 
@@ -446,6 +655,24 @@ mod tests {
         let mut route = SgHttpRoute::default();
         route.route_name = name.to_string();
         route.into()
+    }
+
+    #[test]
+    fn write_validation_rejects_bad_identity_and_regex() {
+        assert!(validate_route("edge", "", &route("")).is_err());
+        assert!(validate_route("../edge", "orders", &route("orders")).is_err());
+        let mut invalid = SgHttpRoute {
+            route_name: "orders".into(),
+            ..Default::default()
+        };
+        invalid.rules.push(SgHttpRouteRule {
+            matches: Some(vec![SgHttpRouteMatch {
+                path: Some(SgHttpPathMatch::RegExp { value: "[".into(), replace: None }),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        });
+        assert!(validate_route("edge", "orders", &invalid.into()).is_err());
     }
 
     #[test]
