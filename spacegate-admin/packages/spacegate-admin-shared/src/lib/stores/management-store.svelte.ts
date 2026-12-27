@@ -836,6 +836,38 @@ export class ManagementStore {
     return deleted
   }
 
+  /**
+   * 回滚两步网关 Wasm 绑定流程中刚新建的孤儿插件实例；不覆盖原始网关错误或版本冲突状态。
+   * @param id - 刚创建的插件实例标识
+   * @param draftVersion - 插件创建成功后服务端返回的版本号
+   * @returns 删除成功并同步本地插件列表时返回 `true`，否则返回 `false`
+   * @example
+   * ```ts
+   * const rolledBack = await store.rollbackCreatedPlugin(plugin.id, version)
+   * ```
+   */
+  async rollbackCreatedPlugin(id: PluginInstanceId, draftVersion: number): Promise<boolean> {
+    if (!this.isAdmin)
+      return false
+    const result = await managementApi.spacegate.plugin.delete({ id, version: draftVersion }).catch(() => null)
+    if (!result?.success)
+      return false
+    this.pluginEditVersion = result.data.version
+    this.applyVersion(result.data.version)
+    if (this.selectedPlugin === pluginKey(id)) {
+      this.plugin = null
+      this.selectedPlugin = ''
+    }
+    const list = await managementApi.spacegate.plugin.list({}).catch(() => null)
+    if (list?.success) {
+      this.plugins = list.data.items.map(item => pluginInstanceOf(item)).filter((item): item is PluginInstance => item !== null)
+      this.applyVersion(list.data.version)
+      if (this.selectedPlugin && !this.plugins.some(item => pluginKey(item.ref) === this.selectedPlugin))
+        this.plugin = null
+    }
+    return true
+  }
+
   /** 刷新服务端插件属性缓存，同时更新本地属性列表。 */
   async refreshPlugins(): Promise<boolean> {
     if (!this.isAdmin)

@@ -588,6 +588,7 @@ export const messages: Record<string, Record<string, string>> = {
     "wasm_priority_hint": "Orders definitions in the catalog. Set execution priority at each binding location.",
     "wasm_phase_hint": "Describes the definition phase. Binding priority controls execution order within each location.",
     "wasm_gateway_binding_incomplete": "The plugin instance was saved, but its gateway binding is not confirmed. Refresh and retry; the independent configuration is retained. Reason: {message}",
+    "wasm_gateway_binding_rolled_back": "Gateway binding failed; the newly created plugin instance was rolled back automatically. Reason: {message}",
     "wasm_gateway_name_locked": "Independent Wasm bindings have been created. Remove these bindings before changing the gateway name.",
     "schema_advanced": "Advanced configuration",
     "schema_default": "Default: {value}",
@@ -805,6 +806,7 @@ export const messages: Record<string, Record<string, string>> = {
     "mini_wasm_update_partial": "The Wasm definition was saved, but some bindings were not synced. Refresh and inspect bindings before retrying.",
     "mini_wasm_deleted_reload_hint": "Wasm definition deleted; run a global reload to apply it.",
     "mini_wasm_gateway_binding_partial": "The binding instance was saved, but the gateway reference was not confirmed. Refresh and retry; the existing instance will be reused.",
+    "mini_wasm_gateway_binding_rolled_back": "Gateway binding failed; the newly created binding instance was rolled back.",
     "mini_wasm_priority_hint": "This priority sorts definition cards. Request execution order is controlled by priorities in the owning resource binding chain.",
     "mini_binding_priority_hint": "Higher binding priorities run first; equal priorities follow list order. Save the owning resource, reload the instance, and verify the effective state."
   },
@@ -1396,6 +1398,7 @@ export const messages: Record<string, Record<string, string>> = {
     "wasm_priority_hint": "プラグイン一覧の並び順です。実行順は各バインド位置で指定してください。",
     "wasm_phase_hint": "定義の段階を示します。同じ位置内の実行順はバインド優先度で決まります。",
     "wasm_gateway_binding_incomplete": "プラグイン設定は保存済みですが、ゲートウェイへの参照は未確認です。更新して再試行してください。個別設定は保持されます。理由: {message}",
+    "wasm_gateway_binding_rolled_back": "ゲートウェイへのバインドに失敗したため、新規作成したプラグイン設定を自動でロールバックしました。理由: {message}",
     "wasm_gateway_name_locked": "独立した Wasm バインドが作成されています。ゲートウェイ名を変更する前に、これらのバインドを削除してください。",
     "schema_advanced": "詳細設定",
     "schema_default": "既定値：{value}",
@@ -1613,6 +1616,7 @@ export const messages: Record<string, Record<string, string>> = {
     "mini_wasm_update_partial": "Wasm 定義は保存されましたが、一部バインドの同期に失敗しました。再試行前に更新して確認してください。",
     "mini_wasm_deleted_reload_hint": "Wasm 定義を削除しました。反映にはグローバル再読み込みを実行してください。",
     "mini_wasm_gateway_binding_partial": "バインドインスタンスは保存されましたが、ゲートウェイ参照の保存は未確認です。更新して再試行すると既存インスタンスが再利用されます。",
+    "mini_wasm_gateway_binding_rolled_back": "ゲートウェイへのバインドに失敗したため、新規作成したバインドインスタンスをロールバックしました。",
     "mini_wasm_priority_hint": "この優先度は定義カードの並び順に使用します。リクエストの実行順は所属リソースのバインドチェーンの優先度で決まります。",
     "mini_binding_priority_hint": "バインドの優先度が高いほど先に実行され、同じ場合はリスト順です。所属リソースを保存し、インスタンスを再読み込みして反映を確認してください。"
   },
@@ -2204,6 +2208,7 @@ export const messages: Record<string, Record<string, string>> = {
     "wasm_priority_hint": "用于插件目录排序。运行时执行顺序请在绑定位置设置优先级。",
     "wasm_phase_hint": "描述插件定义的阶段；同一绑定位置的执行顺序由绑定优先级决定。",
     "wasm_gateway_binding_incomplete": "插件实例已保存，但网关绑定尚未确认完成。请刷新配置后重试，已保存的独立配置会保留。原因：{message}",
+    "wasm_gateway_binding_rolled_back": "网关绑定失败，已自动回滚新建的插件实例。原因：{message}",
     "wasm_gateway_name_locked": "已创建独立 Wasm 绑定，请先移除这些绑定，再修改网关名称。",
     "schema_advanced": "高级配置",
     "schema_default": "默认：{value}",
@@ -2421,6 +2426,7 @@ export const messages: Record<string, Record<string, string>> = {
     "mini_wasm_update_partial": "Wasm 定义已保存，但部分绑定来源同步失败。请刷新并检查绑定，再决定是否重试。",
     "mini_wasm_deleted_reload_hint": "Wasm 定义已删除；请执行全局重载后生效。",
     "mini_wasm_gateway_binding_partial": "绑定实例已保存，但网关引用未确认保存。请刷新后重试；现有绑定实例将被复用。",
+    "mini_wasm_gateway_binding_rolled_back": "网关绑定失败，已自动回滚新建的绑定实例。",
     "mini_wasm_priority_hint": "这里的优先级用于插件定义卡片排序；请求执行顺序由所属资源绑定链中的优先级决定。",
     "mini_binding_priority_hint": "绑定优先级数值越大越先执行，相同时按列表顺序。保存所属资源后，还需重载实例并核验生效。"
   }

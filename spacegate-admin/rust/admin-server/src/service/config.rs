@@ -39,21 +39,135 @@ impl PluginUpsertQuery {
     }
 }
 
-/// 将 file backend 的插件配置变更同步到所有已发现的 Spacegate 运行时实例。
+struct SyncedInstance {
+    id: String,
+    api_url: String,
+}
+
+impl Instance for SyncedInstance {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn api_url(&self) -> &str {
+        &self.api_url
+    }
+}
+
+/// 将 file backend 的插件配置变更同步到所有已发现的 Spacegate 运行时实例；
+/// 若中途失败，返回错误与已经推送成功的实例列表，供调用方回滚配置与远端事件。
 async fn sync_plugin_runtime<B: Discovery>(
     backend: &B,
     plugin_runtime_sync: PluginRuntimeSync,
     id: PluginInstanceId,
     event_type: ConfigEventType,
-) -> Result<(), InternalError<BoxError>> {
+) -> Result<(), (BoxError, Vec<SyncedInstance>)> {
     let Some(event) = plugin_runtime_sync.plugin_event(id, event_type) else {
         return Ok(());
     };
 
-    for instance in backend.instances().await.map_err(InternalError)? {
-        InstanceApi::new(&instance).push_event(&event).await.map_err(InternalError)?;
+    let instances = backend.instances().await.map_err(|error| (error, Vec::new()))?;
+    let mut synced = Vec::with_capacity(instances.len());
+    for instance in instances {
+        if let Err(error) = InstanceApi::new(&instance).push_event(&event).await {
+            return Err((error, synced));
+        }
+        synced.push(SyncedInstance {
+            id: instance.id().to_owned(),
+            api_url: instance.api_url().to_owned(),
+        });
     }
 
+    Ok(())
+}
+
+/// 在存储回滚完成后，尽力向本轮已经通知成功的实例推送补偿事件，避免多实例配置漂移。
+async fn rollback_synced_instances<I: Instance>(plugin_runtime_sync: PluginRuntimeSync, id: PluginInstanceId, rollback_event_type: ConfigEventType, synced: Vec<I>) {
+    let Some(event) = plugin_runtime_sync.plugin_event(id, rollback_event_type) else {
+        return;
+    };
+    for instance in synced {
+        if let Err(error) = InstanceApi::new(&instance).push_event(&event).await {
+            tracing::error!(
+                instance = instance.id(),
+                error = %error,
+                "failed to push compensating plugin rollback event to gateway instance"
+            );
+        }
+    }
+}
+
+/// 创建插件并在 file backend 运行时推送失败时自动删除刚写入的孤儿配置。
+async fn apply_plugin_create<B: Create + Delete + Discovery>(backend: &B, plugin_runtime_sync: PluginRuntimeSync, config: PluginConfig) -> Result<(), InternalError<BoxError>> {
+    let id = config.id.clone();
+    backend.create_plugin(config).await.map_err(InternalError)?;
+    if let Err((sync_error, synced)) = sync_plugin_runtime(backend, plugin_runtime_sync, id.clone(), ConfigEventType::Create).await {
+        if let Err(rollback_error) = backend.delete_plugin(&id).await {
+            tracing::error!(
+                plugin = ?id,
+                error = %rollback_error,
+                "failed to roll back newly created plugin after runtime sync error"
+            );
+        } else {
+            rollback_synced_instances(plugin_runtime_sync, id, ConfigEventType::Delete, synced).await;
+        }
+        return Err(InternalError(sync_error));
+    }
+    Ok(())
+}
+
+/// 更新插件并在 file backend 运行时推送失败时恢复变更前的配置快照。
+async fn apply_plugin_update<B: Retrieve + Update + Discovery>(backend: &B, plugin_runtime_sync: PluginRuntimeSync, config: PluginConfig) -> Result<(), InternalError<BoxError>> {
+    let id = config.id.clone();
+    let previous = if plugin_runtime_sync == PluginRuntimeSync::File {
+        backend.retrieve_plugin(&id).await.map_err(InternalError)?
+    } else {
+        None
+    };
+    backend.update_plugin(config).await.map_err(InternalError)?;
+    if let Err((sync_error, synced)) = sync_plugin_runtime(backend, plugin_runtime_sync, id.clone(), ConfigEventType::Update).await {
+        if let Some(prev) = previous {
+            if let Err(rollback_error) = backend.update_plugin(prev).await {
+                tracing::error!(
+                    plugin = ?id,
+                    error = %rollback_error,
+                    "failed to restore previous plugin config after runtime sync error"
+                );
+            } else {
+                rollback_synced_instances(plugin_runtime_sync, id, ConfigEventType::Update, synced).await;
+            }
+        }
+        return Err(InternalError(sync_error));
+    }
+    Ok(())
+}
+
+/// 删除插件并在 file backend 运行时推送失败时重建被删前的配置快照。
+async fn apply_plugin_delete<B: Create + Delete + Retrieve + Discovery>(
+    backend: &B,
+    plugin_runtime_sync: PluginRuntimeSync,
+    id: PluginInstanceId,
+) -> Result<(), InternalError<BoxError>> {
+    let previous = if plugin_runtime_sync == PluginRuntimeSync::File {
+        backend.retrieve_plugin(&id).await.map_err(InternalError)?
+    } else {
+        None
+    };
+    backend.delete_plugin(&id).await.map_err(InternalError)?;
+    if let Err((sync_error, synced)) = sync_plugin_runtime(backend, plugin_runtime_sync, id.clone(), ConfigEventType::Delete).await {
+        if let Some(prev) = previous {
+            if let Err(rollback_error) = backend.create_plugin(prev).await {
+                tracing::error!(
+                    plugin = ?id,
+                    error = %rollback_error,
+                    "failed to restore deleted plugin config after runtime sync error"
+                );
+            } else {
+                rollback_synced_instances(plugin_runtime_sync, id, ConfigEventType::Create, synced).await;
+            }
+        }
+        return Err(InternalError(sync_error));
+    }
     Ok(())
 }
 
@@ -137,15 +251,12 @@ async fn post_config_item_route<B: Create>(
 ) -> Result<(), InternalError<BoxError>> {
     backend.create_config_item_route(&name, &route_name, route).await.map_err(InternalError)
 }
-async fn post_config_plugin<B: Create + Discovery>(
+async fn post_config_plugin<B: Create + Delete + Discovery>(
     Query(query): Query<PluginUpsertQuery>,
     State(AppState { backend, plugin_runtime_sync, .. }): State<AppState<B>>,
     Json(spec): Json<Value>,
 ) -> Result<(), InternalError<BoxError>> {
-    let config = query.into_config(spec);
-    let id = config.id.clone();
-    backend.create_plugin(config).await.map_err(InternalError)?;
-    sync_plugin_runtime(backend.as_ref(), plugin_runtime_sync, id, ConfigEventType::Create).await
+    apply_plugin_create(backend.as_ref(), plugin_runtime_sync, query.into_config(spec)).await
 }
 /**********************************************
                        PUT
@@ -188,15 +299,12 @@ async fn put_config<B: Update>(State(AppState { backend, .. }): State<AppState<B
     backend.update_config(config).await.map_err(InternalError)
 }
 
-async fn put_config_plugin<B: Update + Discovery>(
+async fn put_config_plugin<B: Retrieve + Update + Discovery>(
     Query(query): Query<PluginUpsertQuery>,
     State(AppState { backend, plugin_runtime_sync, .. }): State<AppState<B>>,
     Json(spec): Json<Value>,
 ) -> Result<(), InternalError<BoxError>> {
-    let config = query.into_config(spec);
-    let id = config.id.clone();
-    backend.update_plugin(config).await.map_err(InternalError)?;
-    sync_plugin_runtime(backend.as_ref(), plugin_runtime_sync, id, ConfigEventType::Update).await
+    apply_plugin_update(backend.as_ref(), plugin_runtime_sync, query.into_config(spec)).await
 }
 /**********************************************
                        DELETE
@@ -221,12 +329,11 @@ async fn delete_config_item_all_routes<B: Delete + Retrieve>(Path(name): Path<St
     backend.delete_config_item_all_routes(&name).await.map_err(InternalError)
 }
 
-async fn delete_config_plugin<B: Delete + Retrieve + Discovery>(
+async fn delete_config_plugin<B: Create + Delete + Retrieve + Discovery>(
     Query(id): Query<PluginInstanceId>,
     State(AppState { backend, plugin_runtime_sync, .. }): State<AppState<B>>,
 ) -> Result<(), InternalError<BoxError>> {
-    backend.delete_plugin(&id).await.map_err(InternalError)?;
-    sync_plugin_runtime(backend.as_ref(), plugin_runtime_sync, id, ConfigEventType::Delete).await
+    apply_plugin_delete(backend.as_ref(), plugin_runtime_sync, id).await
 }
 
 // router
@@ -290,5 +397,66 @@ mod tests {
 
         let query: PluginUpsertQuery = serde_urlencoded::from_str("code=example-auth&kind=named&name=auth-a1&display_name=+++").unwrap();
         assert_eq!(query.into_config(json!({})).display_name, None);
+    }
+
+    #[tokio::test]
+    async fn file_backend_rolls_back_plugin_create_update_delete_when_runtime_sync_fails() {
+        use axum::{http::StatusCode, routing::post};
+        use spacegate_config::{
+            service::{config_format::Json as JsonFormat, fs::Fs, Create, Retrieve},
+            PluginConfig, PluginInstanceId,
+        };
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!("sg-admin-plugin-rollback-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // 启动一个始终拒绝 /control/push_event 的本地模拟网关实例。
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mock_gateway = tokio::spawn(async move {
+            let app = axum::Router::new().route("/control/push_event", post(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "rejected by runtime") }));
+            let _ = axum::serve(listener, app).await;
+        });
+
+        std::fs::write(dir.join("config.json"), format!(r#"{{"api_port": {port}}}"#)).unwrap();
+        let fs = Fs::new(dir.as_path(), JsonFormat::default());
+
+        let created_id = PluginInstanceId::new("wasm.auth", PluginInstanceName::named("orphan-check"));
+        let created = PluginConfig {
+            id: created_id.clone(),
+            display_name: Some("Orphan".into()),
+            spec: json!({ "mode": "strict" }),
+        };
+        assert!(super::apply_plugin_create(&fs, super::PluginRuntimeSync::File, created.clone()).await.is_err());
+        assert_eq!(fs.retrieve_plugin(&created_id).await.unwrap(), None);
+
+        // 先直接写入基线配置，再验证更新失败与删除失败都能恢复原状。
+        let existing_id = PluginInstanceId::new("wasm.auth", PluginInstanceName::named("steady"));
+        let original = PluginConfig {
+            id: existing_id.clone(),
+            display_name: Some("Original".into()),
+            spec: json!({ "limit": 10 }),
+        };
+        fs.create_plugin(original.clone()).await.unwrap();
+
+        let broken_update = PluginConfig {
+            id: existing_id.clone(),
+            display_name: Some("Broken".into()),
+            spec: json!({ "limit": 999 }),
+        };
+        assert!(super::apply_plugin_update(&fs, super::PluginRuntimeSync::File, broken_update).await.is_err());
+        assert_eq!(fs.retrieve_plugin(&existing_id).await.unwrap(), Some(original.clone()));
+
+        assert!(super::apply_plugin_delete(&fs, super::PluginRuntimeSync::File, existing_id.clone()).await.is_err());
+        assert_eq!(fs.retrieve_plugin(&existing_id).await.unwrap(), Some(original));
+
+        // Kubernetes 后端不主动推送事件，写操作不受运行时 HTTP 失败影响。
+        assert!(super::apply_plugin_create(&fs, super::PluginRuntimeSync::Kubernetes, created.clone()).await.is_ok());
+        assert_eq!(fs.retrieve_plugin(&created_id).await.unwrap(), Some(created));
+
+        mock_gateway.abort();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

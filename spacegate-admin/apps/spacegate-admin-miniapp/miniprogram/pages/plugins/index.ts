@@ -49,6 +49,7 @@ const PAGE_LABELS = [
   'mini_wasm_gateway_enable_required',
   'mini_wasm_gateway_reload_hint',
   'mini_wasm_gateway_binding_partial',
+  'mini_wasm_gateway_binding_rolled_back',
   'route_wasm_binding_write_uncertain',
   'wasm_binding_identity_conflict',
   'mini_nav_instances',
@@ -382,6 +383,7 @@ Page({
     const gatewayName = this.data.wasmGatewayName
     this.setData({ wasmToggleIndex: index, error: '' })
     let instanceSaved = false
+    let instanceRolledBack = false
     try {
       const current = await spacegate.gateway.get(gatewayName)
       if (!isRecord(current.gateway))
@@ -405,24 +407,48 @@ Page({
         throw error
       }
       let version = current.version
+      let createdPluginId: PluginInstanceId | undefined
       if (plan.create) {
         const result = await spacegate.plugin.upsert({ plugin: plan.create, version, create: true })
         instanceSaved = true
+        createdPluginId = plan.create.id
         if (result.version !== version + 1)
           throw new FormError(this.data.labels.route_wasm_binding_write_uncertain)
         version = result.version
         markPluginConfigRevision(result.version)
       }
       if (plan.gateway !== current.gateway) {
-        const result = await spacegate.gateway.upsert({ name: gatewayName, gateway: plan.gateway, version, create: false })
-        if (result.version !== version + 1)
-          throw new FormError(this.data.labels.route_wasm_binding_write_uncertain)
+        try {
+          const result = await spacegate.gateway.upsert({ name: gatewayName, gateway: plan.gateway, version, create: false })
+          if (result.version !== version + 1)
+            throw new FormError(this.data.labels.route_wasm_binding_write_uncertain)
+        }
+        catch (gatewayError) {
+          if (createdPluginId) {
+            const rolledBack = await spacegate.plugin.delete({ id: createdPluginId, version })
+              .then((res) => {
+                markPluginConfigRevision(res.version)
+                return true
+              })
+              .catch(() => false)
+            if (rolledBack) {
+              instanceSaved = false
+              instanceRolledBack = true
+            }
+          }
+          throw gatewayError
+        }
       }
       this.setData({ wasmGatewayHint: this.data.labels.mini_wasm_gateway_reload_hint })
       await this.load(true)
     }
     catch (error) {
-      const message = `${instanceSaved ? `${this.data.labels.mini_wasm_gateway_binding_partial} ` : ''}${describeError(error)}`
+      const prefix = instanceRolledBack
+        ? `${this.data.labels.mini_wasm_gateway_binding_rolled_back || this.data.labels.mini_wasm_gateway_binding_partial} `
+        : instanceSaved
+          ? `${this.data.labels.mini_wasm_gateway_binding_partial} `
+          : ''
+      const message = `${prefix}${describeError(error)}`
       await this.load()
       this.setData({ error: message })
     }

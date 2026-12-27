@@ -586,6 +586,7 @@
   "wasm_priority_hint": "Orders definitions in the catalog. Set execution priority at each binding location.",
   "wasm_phase_hint": "Describes the definition phase. Binding priority controls execution order within each location.",
   "wasm_gateway_binding_incomplete": "The plugin instance was saved, but its gateway binding is not confirmed. Refresh and retry; the independent configuration is retained. Reason: {message}",
+  "wasm_gateway_binding_rolled_back": "Gateway binding failed; the newly created plugin instance was rolled back automatically. Reason: {message}",
   "wasm_gateway_name_locked": "Independent Wasm bindings have been created. Remove them before changing the gateway name.",
   "schema_advanced": "Advanced configuration",
   "schema_default": "Default: {value}"

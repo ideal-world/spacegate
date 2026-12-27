@@ -587,6 +587,7 @@
   "wasm_priority_hint": "用于插件目录排序。运行时执行顺序请在绑定位置设置优先级。",
   "wasm_phase_hint": "描述插件定义的阶段；同一绑定位置的执行顺序由绑定优先级决定。",
   "wasm_gateway_binding_incomplete": "插件实例已保存，但网关绑定尚未确认完成。请刷新配置后重试，已保存的独立配置会保留。原因：{message}",
+  "wasm_gateway_binding_rolled_back": "网关绑定失败，已自动回滚新建的插件实例。原因：{message}",
   "wasm_gateway_name_locked": "已创建独立 Wasm 绑定，请先移除这些绑定，再修改网关名称。",
   "schema_advanced": "高级配置",
   "schema_default": "默认：{value}"

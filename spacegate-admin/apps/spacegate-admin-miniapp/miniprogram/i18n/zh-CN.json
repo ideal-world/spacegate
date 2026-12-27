@@ -586,6 +586,7 @@
   "wasm_priority_hint": "用于插件目录排序。运行时执行顺序请在绑定位置设置优先级。",
   "wasm_phase_hint": "描述插件定义的阶段；同一绑定位置的执行顺序由绑定优先级决定。",
   "wasm_gateway_binding_incomplete": "插件实例已保存，但网关绑定尚未确认完成。请刷新配置后重试，已保存的独立配置会保留。原因：{message}",
+  "wasm_gateway_binding_rolled_back": "网关绑定失败，已自动回滚新建的插件实例。原因：{message}",
   "wasm_gateway_name_locked": "已创建独立 Wasm 绑定，请先移除这些绑定，再修改网关名称。",
   "schema_advanced": "高级配置",
   "schema_default": "默认：{value}",
@@ -803,6 +804,7 @@
   "mini_wasm_update_partial": "Wasm 定义已保存，但部分绑定来源同步失败。请刷新并检查绑定，再决定是否重试。",
   "mini_wasm_deleted_reload_hint": "Wasm 定义已删除；请执行全局重载后生效。",
   "mini_wasm_gateway_binding_partial": "绑定实例已保存，但网关引用未确认保存。请刷新后重试；现有绑定实例将被复用。",
+  "mini_wasm_gateway_binding_rolled_back": "网关绑定失败，已自动回滚新建的绑定实例。",
   "mini_wasm_priority_hint": "这里的优先级用于插件定义卡片排序；请求执行顺序由所属资源绑定链中的优先级决定。",
   "mini_binding_priority_hint": "绑定优先级数值越大越先执行，相同时按列表顺序。保存所属资源后，还需重载实例并核验生效。"
 }

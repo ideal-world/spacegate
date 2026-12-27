@@ -586,6 +586,7 @@
   "wasm_priority_hint": "プラグイン一覧の並び順です。実行順は各バインド位置で指定してください。",
   "wasm_phase_hint": "定義の段階を示します。同じ位置内の実行順はバインド優先度で決まります。",
   "wasm_gateway_binding_incomplete": "プラグイン設定は保存済みですが、ゲートウェイへの参照は未確認です。更新して再試行してください。個別設定は保持されます。理由: {message}",
+  "wasm_gateway_binding_rolled_back": "ゲートウェイへのバインドに失敗したため、新規作成したプラグイン設定を自動でロールバックしました。理由: {message}",
   "wasm_gateway_name_locked": "独立した Wasm バインドが作成されています。ゲートウェイ名を変更する前に、これらのバインドを削除してください。",
   "schema_advanced": "詳細設定",
   "schema_default": "既定値：{value}",
@@ -803,6 +804,7 @@
   "mini_wasm_update_partial": "Wasm 定義は保存されましたが、一部バインドの同期に失敗しました。再試行前に更新して確認してください。",
   "mini_wasm_deleted_reload_hint": "Wasm 定義を削除しました。反映にはグローバル再読み込みを実行してください。",
   "mini_wasm_gateway_binding_partial": "バインドインスタンスは保存されましたが、ゲートウェイ参照の保存は未確認です。更新して再試行すると既存インスタンスが再利用されます。",
+  "mini_wasm_gateway_binding_rolled_back": "ゲートウェイへのバインドに失敗したため、新規作成したバインドインスタンスをロールバックしました。",
   "mini_wasm_priority_hint": "この優先度は定義カードの並び順に使用します。リクエストの実行順は所属リソースのバインドチェーンの優先度で決まります。",
   "mini_binding_priority_hint": "バインドの優先度が高いほど先に実行され、同じ場合はリスト順です。所属リソースを保存し、インスタンスを再読み込みして反映を確認してください。"
 }

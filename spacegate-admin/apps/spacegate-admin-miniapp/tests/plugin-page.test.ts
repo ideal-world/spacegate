@@ -349,9 +349,43 @@ it('disables only the selected Wasm reference and preserves other gateway bindin
   expect(gateway.plugins).toEqual([{ code: 'native-auth', kind: 'named', name: 'main', priority: 5 }])
 })
 
-it('reports a saved instance when the gateway reference fails without retrying and reloads the saved gateway state', async () => {
+it('rolls back a newly created Wasm binding instance when the gateway reference update fails', async () => {
   vi.resetModules()
   api.upsert.mockReset().mockResolvedValue({ version: 12 })
+  api.delete.mockReset().mockResolvedValue({ version: 13 })
+  api.names.mockResolvedValue({ items: ['edge'], version: 7 })
+  api.list.mockResolvedValue({ version: 11, items: [{ code: 'wasm.auth', kind: 'named', name: 'auth', spec: {} }] })
+  api.catalog.mockResolvedValue({ items: ['wasm.auth'], version: 7 })
+  const gateway = { name: 'edge', plugins: [] as Array<Record<string, unknown>> }
+  api.gatewayGet.mockResolvedValue({ gateway, version: 11 })
+  api.gatewayUpsert.mockReset().mockRejectedValue(new Error('gateway validation failed'))
+  let page: PluginPage | undefined
+  vi.stubGlobal('Page', (options: PluginPage) => { page = options })
+  await import('../miniprogram/pages/plugins/index')
+  if (!page) throw new Error('plugin page was not registered')
+  const target = page
+  target.setData = patch => Object.assign(target.data, patch)
+  target.data.labels = {
+    mini_wasm_instance_description: 'Wasm instance',
+    mini_wasm_gateway_binding_partial: 'Binding saved; gateway reference failed.',
+    mini_wasm_gateway_binding_rolled_back: 'Binding rolled back after gateway failure.',
+  }
+  await target.load()
+  await target.onWasmGatewayToggle({ currentTarget: { dataset: { index: 0 } }, detail: { value: true } })
+  expect(api.gatewayUpsert).toHaveBeenCalledTimes(1)
+  expect(api.delete).toHaveBeenCalledWith(expect.objectContaining({
+    version: 12,
+    id: expect.objectContaining({ code: 'wasm.auth', kind: 'named', name: expect.stringMatching(/^bind-v2-/) }),
+  }))
+  expect(gateway.plugins).toEqual([])
+  expect(target.data.wasmCards).toMatchObject([{ enabled: false }])
+  expect(target.data.error).toContain('Binding rolled back after gateway failure.')
+})
+
+it('reports a partial binding error when both gateway update and orphan rollback fail', async () => {
+  vi.resetModules()
+  api.upsert.mockReset().mockResolvedValue({ version: 12 })
+  api.delete.mockReset().mockRejectedValue(new Error('rollback conflict'))
   api.names.mockResolvedValue({ items: ['edge'], version: 7 })
   api.list.mockResolvedValue({ version: 11, items: [{ code: 'wasm.auth', kind: 'named', name: 'auth', spec: {} }] })
   api.catalog.mockResolvedValue({ items: ['wasm.auth'], version: 7 })
@@ -364,10 +398,15 @@ it('reports a saved instance when the gateway reference fails without retrying a
   if (!page) throw new Error('plugin page was not registered')
   const target = page
   target.setData = patch => Object.assign(target.data, patch)
-  target.data.labels = { mini_wasm_instance_description: 'Wasm instance', mini_wasm_gateway_binding_partial: 'Binding saved; gateway reference failed.' }
+  target.data.labels = {
+    mini_wasm_instance_description: 'Wasm instance',
+    mini_wasm_gateway_binding_partial: 'Binding saved; gateway reference failed.',
+    mini_wasm_gateway_binding_rolled_back: 'Binding rolled back after gateway failure.',
+  }
   await target.load()
   await target.onWasmGatewayToggle({ currentTarget: { dataset: { index: 0 } }, detail: { value: true } })
   expect(api.gatewayUpsert).toHaveBeenCalledTimes(1)
+  expect(api.delete).toHaveBeenCalledTimes(1)
   expect(gateway.plugins).toEqual([])
   expect(target.data.wasmCards).toMatchObject([{ enabled: false }])
   expect(target.data.error).toContain('Binding saved; gateway reference failed.')

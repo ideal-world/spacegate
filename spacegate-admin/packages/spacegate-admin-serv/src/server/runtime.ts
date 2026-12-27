@@ -63,10 +63,15 @@ async function runInitialization(plugins: readonly SpacegateAdminServerPlugin[])
     requireInitialized(await scheduler.init(schedulerConfig), 'scheduler')
     await ensureRolesAndAdmin()
     requireInitialized(scheduler.start(), 'scheduler-start')
-    const context = createPluginContext()
-    for (const plugin of plugins)
-      await plugin.init?.(context)
-    activePlugins = plugins
+    activePlugins = []
+    if (plugins.length > 0) {
+      const context = createPluginContext()
+      for (const plugin of plugins) {
+        await plugin.init?.(context)
+        // 每初始化成功一个插件就登记到 activePlugins，确保后续插件 init 失败时按反序回滚已启动插件。
+        activePlugins = [...activePlugins, plugin]
+      }
+    }
     initialized = true
     cleanupPending = false
     const app = core.config.getOrThrow<CoreConfig>('core')
@@ -118,7 +123,7 @@ async function ensureRolesAndAdmin(): Promise<void> {
 
 /** 关闭顺序与依赖初始化顺序相反，同时覆盖启动失败路径。 */
 export async function closeModules(options: { readonly plugins?: readonly SpacegateAdminServerPlugin[] } = {}): Promise<void> {
-  if (options.plugins)
+  if (options.plugins && activePlugins.length === 0)
     activePlugins = options.plugins
   if (!closing) {
     const pending = initializing
@@ -140,16 +145,21 @@ async function cleanupModules(): Promise<void> {
   // 先停止领取并排空在途任务；失败时保留数据库和业务模块，供下次关闭重试。
   await scheduler.close()
   const failures: unknown[] = []
-  const pluginContext = createPluginContext()
-  for (const plugin of [...activePlugins].reverse()) {
-    try {
-      await plugin.close?.(pluginContext)
+  if (activePlugins.length > 0) {
+    const pluginContext = createPluginContext()
+    const failedPlugins: SpacegateAdminServerPlugin[] = []
+    for (const plugin of [...activePlugins].reverse()) {
+      try {
+        await plugin.close?.(pluginContext)
+      }
+      catch (error) {
+        failedPlugins.push(plugin)
+        failures.push(error)
+      }
     }
-    catch (error) {
-      failures.push(error)
-    }
+    // 关闭失败的插件保留在 activePlugins 中，确保下次重试 closeModules() 时继续清理而不是被静默丢弃。
+    activePlugins = failedPlugins.reverse()
   }
-  activePlugins = []
   for (const [name, module] of [['audit', audit], ['iam', iam], ['reach', reach], ['storage', storage], ['crypto', crypto], ['cache', cache], ['reldb', reldb]] as const) {
     try {
       const result = await module.close()

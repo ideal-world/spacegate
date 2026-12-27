@@ -237,8 +237,13 @@
       }
       gatewayUpdated = await store.saveGateway(false, name, plan.gateway, version)
       if (!gatewayUpdated) {
-        if (plan.plugin)
-          store.error = m.wasm_gateway_binding_incomplete({ message: store.error || m.operation_failed() })
+        if (plan.plugin) {
+          const gatewayError = store.error || m.operation_failed()
+          const rolledBack = await store.rollbackCreatedPlugin(plan.plugin.id, version)
+          store.error = rolledBack
+            ? m.wasm_gateway_binding_rolled_back({ message: gatewayError })
+            : m.wasm_gateway_binding_incomplete({ message: gatewayError })
+        }
         return
       }
       succeeded = true

@@ -215,6 +215,7 @@
   "mini_wasm_update_partial": "The Wasm definition was saved, but some bindings were not synced. Refresh and inspect bindings before retrying.",
   "mini_wasm_deleted_reload_hint": "Wasm definition deleted; run a global reload to apply it.",
   "mini_wasm_gateway_binding_partial": "The binding instance was saved, but the gateway reference was not confirmed. Refresh and retry; the existing instance will be reused.",
+  "mini_wasm_gateway_binding_rolled_back": "Gateway binding failed; the newly created binding instance was rolled back.",
   "mini_wasm_priority_hint": "This priority sorts definition cards. Request execution order is controlled by priorities in the owning resource binding chain.",
   "mini_binding_priority_hint": "Higher binding priorities run first; equal priorities follow list order. Save the owning resource, reload the instance, and verify the effective state.",
   "wasm_gateway_name_locked": "Independent Wasm bindings have been created. Remove these bindings before changing the gateway name."

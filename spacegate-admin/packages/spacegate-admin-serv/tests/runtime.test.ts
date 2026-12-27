@@ -112,3 +112,61 @@ it('keeps scheduler dependencies available when draining fails and permits a cle
   expect(scheduler.isInitialized).toBe(false)
   expect(reldb.isInitialized).toBe(false)
 })
+
+it('closes already initialized plugins in reverse order when a later plugin init fails', async () => {
+  vi.stubEnv('HAI_ADMIN_DEFAULT_PASSWORD', 'Bootstrap-plugin-rollback-Admin123!')
+  const order: string[] = []
+  const first: SpacegateAdminServerPlugin = {
+    id: 'plugin-first',
+    contractVersion: 1,
+    contract: { firstPlugin: {} },
+    createProcedures: () => ({ firstPlugin: {} }),
+    init: () => { order.push('init:first') },
+    close: () => { order.push('close:first') },
+  }
+  const second: SpacegateAdminServerPlugin = {
+    id: 'plugin-second',
+    contractVersion: 1,
+    contract: { secondPlugin: {} },
+    createProcedures: () => ({ secondPlugin: {} }),
+    init: () => {
+      order.push('init:second')
+      throw new Error('second plugin init failed')
+    },
+    close: () => { order.push('close:second') },
+  }
+
+  await expect(initializeModules({ plugins: [first, second] })).rejects.toThrow(/second plugin init failed/)
+  expect(order).toEqual(['init:first', 'init:second', 'close:first'])
+  expect(reldb.isInitialized).toBe(false)
+})
+
+it('retains plugins whose close hook failed so closeModules retry closes them cleanly', async () => {
+  vi.stubEnv('HAI_ADMIN_DEFAULT_PASSWORD', 'Bootstrap-plugin-close-retry-Admin123!')
+  const firstClose = vi.fn().mockRejectedValueOnce(new Error('first close transient failure')).mockResolvedValueOnce(undefined)
+  const secondClose = vi.fn().mockResolvedValue(undefined)
+  const first: SpacegateAdminServerPlugin = {
+    id: 'plugin-retry-first',
+    contractVersion: 1,
+    contract: { retryFirst: {} },
+    createProcedures: () => ({ retryFirst: {} }),
+    close: firstClose,
+  }
+  const second: SpacegateAdminServerPlugin = {
+    id: 'plugin-retry-second',
+    contractVersion: 1,
+    contract: { retrySecond: {} },
+    createProcedures: () => ({ retrySecond: {} }),
+    close: secondClose,
+  }
+
+  await initializeModules({ plugins: [first, second] })
+  await expect(closeModules()).rejects.toThrow(/Application cleanup failed/)
+  expect(secondClose).toHaveBeenCalledTimes(1)
+  expect(firstClose).toHaveBeenCalledTimes(1)
+
+  await closeModules()
+  expect(secondClose).toHaveBeenCalledTimes(1)
+  expect(firstClose).toHaveBeenCalledTimes(2)
+  expect(reldb.isInitialized).toBe(false)
+})

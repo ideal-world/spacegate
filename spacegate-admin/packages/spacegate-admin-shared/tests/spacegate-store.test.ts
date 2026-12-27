@@ -584,4 +584,32 @@ describe('spacegate store authorization and selection', () => {
     expect(store.pluginCatalog).toEqual(['basic', 'sayhello'])
     expect(store.notice).toBe(m.instance_reload_dylibs_success())
   })
+
+  it('rolls back a newly created plugin instance without clobbering gateway failure state', async () => {
+    const store = createStore()
+    store.user = administrator
+    store.version = 12
+    store.error = 'gateway save failed'
+    store.conflict = true
+    store.conflictServerVersion = 15
+    const orphanId = { code: 'wasm.auth', kind: 'named' as const, name: 'bind-v2-orphan' }
+    api.spacegate.plugin.delete.mockResolvedValueOnce(ok({ version: 13 }))
+    api.spacegate.plugin.list.mockResolvedValueOnce(ok({ items: [], version: 13 }))
+
+    const rolledBack = await store.rollbackCreatedPlugin(orphanId, 12)
+
+    expect(rolledBack).toBe(true)
+    expect(api.spacegate.plugin.delete).toHaveBeenCalledWith({ id: orphanId, version: 12 })
+    expect(store.version).toBe(13)
+    expect(store.pluginEditVersion).toBe(13)
+    expect(store.error).toBe('gateway save failed')
+    expect(store.conflict).toBe(true)
+    expect(store.conflictServerVersion).toBe(15)
+    expect(store.notice).toBe('')
+
+    api.spacegate.plugin.delete.mockResolvedValueOnce(conflict(16))
+    const failedRollback = await store.rollbackCreatedPlugin(orphanId, 13)
+    expect(failedRollback).toBe(false)
+    expect(store.error).toBe('gateway save failed')
+  })
 })

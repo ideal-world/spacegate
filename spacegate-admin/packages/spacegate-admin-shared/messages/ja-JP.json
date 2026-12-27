@@ -587,6 +587,7 @@
   "wasm_priority_hint": "プラグイン一覧の並び順です。実行順は各バインド位置で指定してください。",
   "wasm_phase_hint": "定義の段階を示します。同じ位置内の実行順はバインド優先度で決まります。",
   "wasm_gateway_binding_incomplete": "プラグイン設定は保存済みですが、ゲートウェイへの参照は未確認です。更新して再試行してください。個別設定は保持されます。理由: {message}",
+  "wasm_gateway_binding_rolled_back": "ゲートウェイへのバインドに失敗したため、新規作成したプラグイン設定を自動でロールバックしました。理由: {message}",
   "wasm_gateway_name_locked": "独立した Wasm バインディングが作成されています。ゲートウェイ名を変更する前に削除してください。",
   "schema_advanced": "詳細設定",
   "schema_default": "既定値：{value}"
