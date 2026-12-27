@@ -37,6 +37,7 @@
     "@h-ai/core": "catalog:",
     "@h-ai/crypto": "catalog:",
     "@h-ai/ui": "catalog:",
+    "@orpc/contract": "1.16.1",
     "spacegate-admin-contract": "workspace:*",
     "yaml": "2.9.1"
   },

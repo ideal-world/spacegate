@@ -47,7 +47,7 @@ documentation = "https://docs.rs/spacegate/"
 repository = "https://github.com/ideal-world/spacegate"
 edition = "2021"
 license = "MIT/Apache-2.0"
-rust-version = "1.76"
+rust-version = "1.90"
 
 [workspace.dependencies]
 spacegate-kernel = { version = "0.2.0-alpha.4", path = "./crates/kernel" }

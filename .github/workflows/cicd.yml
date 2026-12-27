@@ -123,7 +123,7 @@ jobs:
           -v $HOME/.cargo/registry/:/root/.cargo/registry \
           -v "$(pwd)":/volume \
           clux/muslrust:stable \
-          cargo build --release -p ${{ matrix.service }} --target ${{ matrix.target }}
+          cargo build --release -F static-openssl --features dylib -p ${{ matrix.service }} --target ${{ matrix.target }}
           sudo chown -R runner  target/x86_64-unknown-linux-musl
 
       - name: Init rust environment
@@ -162,7 +162,7 @@ jobs:
       - name: Upload artifacts to summary
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.ARTIFACT_DIR }}
+          name: ${{ env.ARTIFACT_DIR }}-${{ matrix.service }}-${{ matrix.target }}
           path: |
             ${{ env.ARTIFACT_DIR }}/
 
@@ -222,7 +222,7 @@ jobs:
       - name: Upload artifacts to summary
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.ARTIFACT_DIR }}
+          name: ${{ env.ARTIFACT_DIR }}-${{ matrix.service }}-${{ matrix.target }}
           path: |
             ${{ env.ARTIFACT_DIR }}/
 
@@ -284,7 +284,7 @@ jobs:
 
           RELEASE_NAME_FULL=${{ matrix.service }}-${{ matrix.target }}-${{ github.ref_name }}.exe
           CHECKSUM_FULL=${RELEASE_NAME_FULL}.checksum.txt
-          mv ${SRC_DIR}/${{ matrix.service }} ${RELEASE_NAME_FULL}
+          mv ${SRC_DIR}/${{ matrix.service }}.exe ${RELEASE_NAME_FULL}
           certutil -hashfile ${RELEASE_NAME_FULL} SHA256 >${CHECKSUM_FULL}
 
           mv ${RELEASE_NAME_FULL} ${DEST_DIR}
@@ -295,7 +295,7 @@ jobs:
       - name: Upload artifacts to summary
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.ARTIFACT_DIR }}
+          name: ${{ env.ARTIFACT_DIR }}-${{ matrix.service }}-${{ matrix.target }}
           path: |
             ${{ env.ARTIFACT_DIR }}/
 
@@ -461,7 +461,7 @@ jobs:
       - name: Upload artifacts to summary
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.ARTIFACT_DIR }}
+          name: ${{ env.ARTIFACT_DIR }}-kube-manifest
           path: |
             ${{ env.ARTIFACT_DIR }}/
 

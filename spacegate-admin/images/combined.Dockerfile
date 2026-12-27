@@ -1,5 +1,5 @@
 ARG NODE_IMAGE=node:24.22.1-bookworm-slim
-ARG RUST_IMAGE=rust:1.88-bookworm
+ARG RUST_IMAGE=rust:1.90-bookworm
 
 FROM ${RUST_IMAGE} AS rust-build
 ARG CARGO_BUILD_JOBS=2

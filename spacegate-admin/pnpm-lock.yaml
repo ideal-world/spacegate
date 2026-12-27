@@ -677,6 +677,9 @@ importers:
       '@h-ai/core':
         specifier: 'catalog:'
         version: 0.1.0-alpha.68
+      '@orpc/contract':
+        specifier: 1.16.1
+        version: 1.16.1(@opentelemetry/api@1.10.0)
       zod:
         specifier: 'catalog:'
         version: 4.6.5
@@ -740,6 +743,9 @@ importers:
       '@h-ai/ui':
         specifier: 'catalog:'
         version: 0.1.0-alpha.68(svelte@5.57.2(@typescript-eslint/types@8.72.0))(zod@4.6.5)
+      '@orpc/contract':
+        specifier: 1.16.1
+        version: 1.16.1(@opentelemetry/api@1.10.0)
       spacegate-admin-contract:
         specifier: workspace:*
         version: link:../spacegate-admin-contract

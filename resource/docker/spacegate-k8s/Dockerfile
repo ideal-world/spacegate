@@ -1,4 +1,4 @@
-FROM mirror.gcr.io/library/rust:1.88-bookworm AS builder
+FROM mirror.gcr.io/library/rust:1.90-bookworm AS builder
 
 WORKDIR /app
 RUN apt-get update \
