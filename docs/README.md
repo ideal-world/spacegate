@@ -1,23 +1,25 @@
 # SpaceGate 文档索引
 
-本目录只保留当前开发、部署和运维入口；阶段性方案、评审和已替代流程位于 [archive/](archive/)。
+这里的文档只描述通用 SpaceGate 网关、插件和部署方式。历史方案和评审记录保留在 [archive/](archive/) 中。
 
-## 开发与部署
+## 开发与插件
 
 - [开发者指南](develop/DEVELOPMENT.md)
-- [Kubernetes 基础安装](k8s/installation.md)
-- [Kubernetes 生产部署](k8s/production-deployment.md)
-- [Kubernetes 测试部署](k8s/test-deployment.md)
+- [部署指南](../deploy/README.md)
+- [Native C ABI 插件指南](develop/native-plugin-release.md)
+- [Proxy-Wasm 插件指南](../examples/wasm-hello/README.md)
 
-## AI Gateway
+## Kubernetes
 
-- [AI Gateway 当前配置入口](ai-gateway/README.md)
-- [AI Gateway 测试规格](ai-gateway/test-spec.md)
+- [基础安装](k8s/installation.md)
+- [生产部署](k8s/production-deployment.md)
+- [测试部署](k8s/test-deployment.md)
+- [Gateway API 兼容性](k8s/gateway-api-compatibility.md)
 
-## 测试与可观测性
+## 测试与运维
 
 - [本地 QA](testing/local-qa.md)
-- [HAI Redis 测试数据](testing/redis-fixtures.md)
+- [本地运行 QA](local/QA.md)
 - [MCPRoute 指南](mcp/mcp-route-guide.md)
 - [OTLP 三信号指南](otlp/otel-three-signals-guide.md)
 

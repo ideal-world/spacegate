@@ -52,7 +52,7 @@
   - 其他路径返回 `Action::Continue` 继续转发。
 
 ### 2.2 进阶多插件工作区：`plugins/wasm`
-如需参考更复杂的业务插件（含配置解析、`dispatch_http_call`、队列与限流等），请查看 [`../../plugins/wasm/`](../../plugins/wasm/README.md)（包含 `hello-world` 和生产级 `generic-queue`）。
+如需参考更复杂的 Proxy-Wasm 插件工作区（含配置解析和 `dispatch_http_call`），请查看 [`../../plugins/wasm/`](../../plugins/wasm/README.md)。
 
 ---
 
@@ -82,7 +82,7 @@
 
 ## 4. 现有网关的加载与使用方式
 
-SpaceGate 启动时（启用 `wasm` feature；HAI 网关镜像默认内置启用）会自动注册内置插件类型 `code = "wasm"`。**新增、修改或升级 `.wasm` 插件均无需重启网关**，只需创建/更新 `wasm` 插件实例并绑定到网关或路由即可热生效。
+SpaceGate 启动时（启用 `wasm` feature）会自动注册内置插件类型 `code = "wasm"`。**新增、修改或升级 `.wasm` 插件均无需重启网关**，只需创建/更新 `wasm` 插件实例并绑定到网关或路由即可热生效。
 
 ### 4.1 支持的三种制品来源（`spec.url`）
 

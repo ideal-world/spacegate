@@ -51,7 +51,7 @@ The release image must be compiled with K8s, Wasm and native dylib support:
 cargo build --release -p spacegate --features build-k8s,wasm,dylib
 ```
 
-The base DaemonSet sets `PLUGINS` for the upstream SpaceGate executable, which scans `/lib/spacegate/plugins` and `/var/lib/spacegate/plugins`. The HAI gateway image reads one directory from `PLUGIN_DIR`. Set it to `/var/lib/spacegate/plugins` when using the external mount with that image. The base manifest provides that mount as an `emptyDir`, so the directory exists even when no external plugin is supplied. Mounting directly over `/lib/spacegate/plugins` can hide plugins already packaged in the image.
+The base DaemonSet sets `PLUGINS` so the SpaceGate executable scans both `/lib/spacegate/plugins` and `/var/lib/spacegate/plugins`. The second directory is an `emptyDir` for optional external native plugins. Keep it separate from `/lib/spacegate/plugins`; mounting over the latter can hide plugins already packaged in the image.
 
 Wasm modules using `file:///plugins/<name>.wasm` are different from native dylibs. The base DaemonSet mounts each node's `/opt/spacegate/wasm` host directory read-only at `/plugins`; place the same verified Wasm artifact on every node before applying an SgFilter that references it.
 
@@ -77,7 +77,7 @@ kubectl set env daemonset/spacegate -n spacegate \
 kubectl rollout status daemonset/spacegate -n spacegate --timeout=300s
 ```
 
-`deploy/k8s/test-spacegate/otel-stack.yaml` is a test-only Collector and ClickHouse stack. Production deployments should use persistent storage, authentication, retention limits and resource constraints.
+测试环境可以按 [`test-deployment.md`](test-deployment.md) 接入已有 Collector；生产部署应使用具备持久化存储、认证、保留策略和资源约束的观测平台。
 
 ## Verify
 
