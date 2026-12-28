@@ -70,7 +70,7 @@
   {#if !gatewayName}
     <Alert variant="info">{m.gateway_otlp_save_first()}</Alert>
   {:else if failed}
-    <Alert variant="warning">{m.gateway_otlp_query_failed()}</Alert>
+    <Alert variant="info" class="border-warning/40 bg-warning/10 text-base-content">{m.gateway_otlp_query_failed()}</Alert>
   {:else if !loading && nodes.length === 0}
     <Alert variant="info">{m.gateway_otlp_no_nodes()}</Alert>
   {/if}
@@ -80,7 +80,7 @@
       {#if node.status === 'available' && node.snapshot}
         {@const snapshot = node.snapshot}
         {@const config = snapshot.config}
-        {#if snapshot.initialization_failed}<Alert variant="warning">{m.gateway_otlp_init_failed()}</Alert>{/if}
+        {#if snapshot.initialization_failed}<Alert variant="info" class="border-warning/40 bg-warning/10 text-base-content">{m.gateway_otlp_init_failed()}</Alert>{/if}
         <FormLayout columns={2}>
           <FormField label={m.gateway_otlp_enabled()}><Input readonly value={onOff(config.enabled)} /></FormField>
           <FormField label={m.gateway_otlp_service()}><Input readonly value={config.service_name} /></FormField>
@@ -94,7 +94,7 @@
           <FormField label={m.gateway_otlp_level()}><Input readonly value={config.logs.level} /></FormField>
         </FormLayout>
       {:else}
-        <Alert variant="warning">{statusLabel(node.status)}</Alert>
+        <Alert variant="info" class="border-warning/40 bg-warning/10 text-base-content">{statusLabel(node.status)}</Alert>
       {/if}
     </div>
   {/each}

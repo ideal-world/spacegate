@@ -1,6 +1,6 @@
 # 新手引导与帮助中心
 
-`@h-ai/ui/guide` 提供 `createGuide`、`GuideHost`、`HelpCenter` 和相关类型。无需 init/close；driver.js 引擎在开始导览时动态加载，样式由 GuideHost 导入并跟随现有 DaisyUI 主题。
+`@h-ai/ui/guide` 提供 `ui.createGuide`、`GuideHost`、`HelpCenter` 和相关类型。无需 init/close；driver.js 引擎在开始导览时动态加载，样式由 GuideHost 导入并跟随现有 DaisyUI 主题。
 
 ## 最小接入
 
@@ -8,12 +8,14 @@
 
 ```svelte
 <script lang='ts'>
-  import { createGuide, GuideHost } from '@h-ai/ui/guide'
-  import { createSvelteKitNavAdapter } from '@h-ai/kit/client'
-  import * as m from '$lib/paraglide/messages.js'
+  import { GuideHost, ui } from '@h-ai/ui/guide'
+  import { kit } from '@h-ai/kit/client'
+  import * as m from '#lib/paraglide/messages.js'
 
-  const guide = createGuide({
-    nav: createSvelteKitNavAdapter(),
+  // 按下面的用户页步骤和帮助文章创建引导控制器，使用 my-app-guide 保存进度。
+  const guide = ui.createGuide({
+    // 创建当前 SvelteKit 应用的导航适配器，供引导定位用户页面。
+    nav: kit.client.createSvelteKitNavAdapter(),
     persistKey: 'my-app-guide',
     tours: [{
       id: 'users',
@@ -36,8 +38,11 @@
   })
 </script>
 
+<!-- 为当前用户和语言挂载引导宿主，并自动尝试开启 users 步骤。 -->
 <GuideHost {guide} {locale} scope={currentUser.id} autoStart='users' />
+<!-- 点击按钮调用控制器，打开帮助面板。 -->
 <Button onclick={() => guide.openHelp()}>{m.help()}</Button>
+<!-- 给创建按钮设置 users-create 步骤锚点，点击仍执行应用的 createUser。 -->
 <Button data-guide='users-create' onclick={createUser}>{m.create_user()}</Button>
 ```
 
@@ -47,9 +52,9 @@
 
 | API / 配置 | 契约 |
 | --- | --- |
-| `resolveGuideText(text?)` | 将字符串或 i18n 回调解析为当前文本；宿主组件已自动调用，通常无需手动解析 |
+| `ui.resolveGuideText(text?)` | 将字符串或 i18n 回调解析为当前文本；宿主组件已自动调用，通常无需手动解析 |
 | `guide.start(id)` | 手动启动或重看；返回 `Promise<boolean>`。失败返回 false，`guide.error` 为当前 UI 语言提示 |
-| `guide.startIfNeeded(id)` | 尚未看过时提供首次邀请；返回 boolean，不直接跳转。通常由 GuideHost 的 autoStart 代劳 |
+| `guide.startIfNeeded(id)` | 未看过时提供首次邀请。通常由 GuideHost 的 autoStart 调用。配置加载钩子后用 await 读取结果 |
 | `guide.openHelp(articleId?)` | 打开帮助中心，可直接定位文章；开始导览时自动关闭帮助弹窗 |
 | `guide.stop()` | 取消等待并释放浮层，不记为完成；关闭按钮、Escape 和遮罩点击在首帧定位期间也会清除 busy，启动中的 start 返回 false |
 | `guide.reset(id)` | 删除当前 scope 的偏好，使首次邀请可以再次显示 |
@@ -61,6 +66,8 @@
 | `tour.enabled` / `article.enabled` | 依据现有权限或功能开关提供内容，不能代替业务授权 |
 
 首次邀请提供开始、稍后、不再提醒。稍后暂缓一天；完成和不再提醒默认保存一年（Cookie）。关闭导览不等于完成；手动重看始终可用。切换账号或离开当前导览页面会清理交互。
+
+需要跨设备同步时，在 `ui.createGuide` 配置 `loadProgress({ scope, tourId, version, signal })`，返回对应账号的 `GuideProgress` 或 `null`。用 `onProgressChange({ scope, tourId, progress })` 保存完成、忽略、稍后或重置（null）。服务端校验身份。账号变化取消旧加载，读取失败使用本地进度，宿主安排写入重试。
 
 ## i18n、样式与边界
 
@@ -77,3 +84,5 @@
 fullstack 的 Web/App/Desktop 在共享 AdminWorkspace 中启用帮助入口、首次邀请和个人设置导览；Web 使用 Cookie，App/Desktop 使用 localStorage，按当前用户 ID 隔离。新增业务功能时，在共享 guide-store 和中英日文消息中补充文章、导览和稳定锚点。
 
 验证首次提示、完成后刷新、手动重看、跳转后等待、缺失目标、账号/版本隔离、语言与主题、移动宽度、键盘和卸载取消。
+
+帮助/导览是可选辅助区域。GuideHost 使用局部渲染边界，坏文章回调仅显示失败并释放遮罩/焦点，不能卸载业务兄弟区域；异步 before/target/引擎回调也须由控制器自行收敛。独立 HelpCenter 跳过失败文章并保留可用文章。

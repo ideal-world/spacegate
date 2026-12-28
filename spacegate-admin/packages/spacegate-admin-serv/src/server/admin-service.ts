@@ -5,7 +5,7 @@ import type { AdminCreateUser, AdminRole, AdminRoleCode, AdminUpdateUser, AdminU
 import { Buffer } from 'node:buffer'
 import { audit } from '@h-ai/audit'
 import { cache } from '@h-ai/cache'
-import { core, err, HaiCommonError, ok } from '@h-ai/core'
+import { core, HaiCommonError } from '@h-ai/core'
 import { iam } from '@h-ai/iam'
 import { storage } from '@h-ai/storage'
 import { SUPPORTED_LOCALES } from 'spacegate-admin-contract'
@@ -20,7 +20,7 @@ let adminMutationActive = false
 export async function withAdminMutation<T>(context: ServContext, work: () => Promise<HaiResult<T>>): Promise<HaiResult<T>> {
   // mini 的管理写入仅支持单写实例；进程内保护无租期，慢请求不会在 TTL 到期后被并发穿透。
   if (adminMutationActive)
-    return err(HaiCommonError.CONFLICT, serverM('busy', { locale: context.locale }))
+    return core.err(HaiCommonError.CONFLICT, serverM('busy', { locale: context.locale }))
   adminMutationActive = true
   let owner = ''
   const key = 'hai:app:admin-mutation'
@@ -33,7 +33,7 @@ export async function withAdminMutation<T>(context: ServContext, work: () => Pro
     if (!locked.success)
       return locked
     if (!locked.data)
-      return err(HaiCommonError.CONFLICT, serverM('busy', { locale: context.locale }))
+      return core.err(HaiCommonError.CONFLICT, serverM('busy', { locale: context.locale }))
     owner = locked.data
     acquired = true
     renewalTimer = setInterval(() => {
@@ -57,9 +57,9 @@ export async function withAdminMutation<T>(context: ServContext, work: () => Pro
     if (!actor.success)
       return actor
     if (!actor.data.enabled || !actor.data.roles.includes('admin'))
-      return err(HaiCommonError.FORBIDDEN, serverM('selfProtection', { locale: context.locale }))
+      return core.err(HaiCommonError.FORBIDDEN, serverM('selfProtection', { locale: context.locale }))
     if (leaseLost)
-      return err(HaiCommonError.CONFLICT, serverM('busy', { locale: context.locale }))
+      return core.err(HaiCommonError.CONFLICT, serverM('busy', { locale: context.locale }))
     return await work()
   }
   finally {
@@ -84,11 +84,11 @@ export async function getAdminUser(id: string): Promise<HaiResult<AdminUser>> {
   if (!user.success)
     return user
   if (!user.data)
-    return err(HaiCommonError.NOT_FOUND, serverM('notFound'))
+    return core.err(HaiCommonError.NOT_FOUND, serverM('notFound'))
   const roles = await iam.authz.getUserRoles(id)
   if (!roles.success)
     return roles
-  return ok(toAdminUser(user.data, roles.data))
+  return core.ok(toAdminUser(user.data, roles.data))
 }
 
 export function toAdminUser(user: User, roles: Role[]): AdminUser {
@@ -98,7 +98,7 @@ export function toAdminUser(user: User, roles: Role[]): AdminUser {
     email: user.email,
     displayName: user.displayName,
     avatarUrl: user.avatarUrl,
-    enabled: user.enabled,
+    enabled: user.accountStatus === 'active',
     roles: roles.map(role => role.code).filter(isRoleCode),
     createdAt: user.createdAt.toISOString(),
     updatedAt: user.updatedAt.toISOString(),
@@ -114,7 +114,7 @@ export async function createAdminUser(input: AdminCreateUser, context: ServConte
   if (!role.success)
     return role
   if (!role.data)
-    return err(HaiCommonError.NOT_FOUND, serverM('notFound', { locale: context.locale }))
+    return core.err(HaiCommonError.NOT_FOUND, serverM('notFound', { locale: context.locale }))
   const registered = await iam.user.createUser(input)
   if (!registered.success)
     return registered
@@ -125,7 +125,7 @@ export async function createAdminUser(input: AdminCreateUser, context: ServConte
     return assigned
   }
   if (!input.enabled) {
-    const disabled = await iam.user.updateUser(userId, { enabled: false })
+    const disabled = await iam.user.updateUser(userId, { accountStatus: 'dormant' })
     if (!disabled.success) {
       await rollbackCreatedUser(userId)
       return disabled
@@ -143,18 +143,21 @@ async function rollbackCreatedUser(id: string): Promise<void> {
 
 export async function updateAdminUser(input: AdminUpdateUser, context: ServContext): Promise<HaiResult<AdminUser>> {
   if (input.id === context.session?.userId && (input.enabled === false || input.role === 'user'))
-    return err(HaiCommonError.FORBIDDEN, serverM('selfProtection', { locale: context.locale }))
+    return core.err(HaiCommonError.FORBIDDEN, serverM('selfProtection', { locale: context.locale }))
   const existing = await iam.user.getUser(input.id)
   if (!existing.success)
     return existing
   if (!existing.data)
-    return err(HaiCommonError.NOT_FOUND, serverM('notFound', { locale: context.locale }))
+    return core.err(HaiCommonError.NOT_FOUND, serverM('notFound', { locale: context.locale }))
   const role = input.role ? await iam.authz.getRoleByCode(input.role) : undefined
   if (role && !role.success)
     return role
   if (role?.success && !role.data)
-    return err(HaiCommonError.NOT_FOUND, serverM('notFound', { locale: context.locale }))
-  const { id, role: _role, ...profile } = input
+    return core.err(HaiCommonError.NOT_FOUND, serverM('notFound', { locale: context.locale }))
+  const { id, role: _role, enabled, ...profileFields } = input
+  const profile = enabled === undefined
+    ? profileFields
+    : { ...profileFields, accountStatus: enabled ? 'active' as const : 'dormant' as const }
   const previousRoles = await iam.authz.getUserRoles(id)
   if (!previousRoles.success)
     return previousRoles
@@ -185,7 +188,7 @@ export async function getAdminRoles(): Promise<HaiResult<{ items: AdminRole[] }>
   const counts = await iam.authz.getRoleUserCounts(items.map(role => role.id))
   if (!counts.success)
     return counts
-  return ok({ items: items.map(role => ({
+  return core.ok({ items: items.map(role => ({
     id: role.id,
     code: role.code as AdminRoleCode,
     name: role.name,
@@ -200,7 +203,7 @@ export async function updateProfile(input: ProfileUpdate, context: ServContext):
   if (!current.success)
     return current
   if ((input.locale && !(SUPPORTED_LOCALES as readonly string[]).includes(input.locale)) || (input.theme && !SUPPORTED_THEMES.includes(input.theme)))
-    return err(HaiCommonError.VALIDATION_ERROR, serverM('unsupportedPreference', { locale: context.locale }))
+    return core.err(HaiCommonError.VALIDATION_ERROR, serverM('unsupportedPreference', { locale: context.locale }))
   const metadata = { ...current.data.metadata }
   if (input.locale)
     metadata.locale = input.locale
@@ -219,10 +222,10 @@ export async function uploadAvatar(userId: string, input: AvatarUpload, context:
   if (!current.success)
     return current
   if (!current.data)
-    return err(HaiCommonError.NOT_FOUND, serverM('notFound', { locale: context.locale }))
+    return core.err(HaiCommonError.NOT_FOUND, serverM('notFound', { locale: context.locale }))
   const bytes = Buffer.from(input.base64, 'base64')
   if (bytes.length === 0 || bytes.length > 512 * 1024 || bytes.toString('base64') !== input.base64 || !matchesImage(bytes, input.contentType))
-    return err(HaiCommonError.VALIDATION_ERROR, serverM('invalidAvatar', { locale: context.locale }))
+    return core.err(HaiCommonError.VALIDATION_ERROR, serverM('invalidAvatar', { locale: context.locale }))
   const extension = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' }[input.contentType]
   const key = `avatars/${userId}/${core.id.uuid()}.${extension}`
   const stored = await storage.file.put(key, bytes, { contentType: input.contentType })
@@ -246,7 +249,7 @@ export async function uploadAvatar(userId: string, input: AvatarUpload, context:
       core.logger.warn('Failed to clean up previous avatar', { error: cleaned.error.code })
   }
   await recordAudit(context, 'update', 'avatars', userId)
-  return ok({ avatarUrl })
+  return core.ok({ avatarUrl })
 }
 
 function matchesImage(bytes: Buffer, contentType: AvatarUpload['contentType']): boolean {

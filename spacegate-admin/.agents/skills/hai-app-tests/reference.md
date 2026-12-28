@@ -1,7 +1,5 @@
 # hai-app-tests — 详细用法
 
-从 [SKILL.md](SKILL.md) 选择主题后读取对应小节。代码片段展示 API 用法；省略的业务变量、schema、依赖与 return 上下文需由应用补齐。
-
 新增/改变业务行为或修复缺陷时先用目标用例定义行为，再实现。按 [development.md](../hai-app-create/development.md) 的需求与安全边界选择测试层；纯文案、格式、文档或无行为变化的可逆低影响修改按影响验证，不补只匹配文本/结构的镜像测试。
 
 ## 适用场景
@@ -52,7 +50,7 @@
 
 1. 参照 `hai-app-review` 技能审查代码规范
 2. 重构后执行受影响测试与必要回归，确认已有行为保持通过
-3. 多项门禁按 [分轮验证与集中修复](validation.md) 收集一轮结果，汇总后集中修复；先定向确认失败和直接受影响项均已解决，再执行较完整验收。定向回归未通过时继续小范围修复，不从头重复全量门禁。PowerShell 使用 `pnpm.cmd`
+3. 验证前先分析变更和直接消费者，默认只选相关 test/E2E；全量仅在用户明确要求时执行。多项门禁按 [分轮验证与集中修复](validation.md) 收集一轮结果，汇总后集中修复；先定向确认失败和直接受影响项，再按真实依赖补充受影响流程，不从头重复全量门禁。PowerShell 使用 `pnpm.cmd`
 
 ## 测试目录约定
 
@@ -96,6 +94,20 @@ e2e/                               # E2E 测试（Playwright）
 | 权限路径 | 未认证、无权限           | 未登录调用服务     | 检查真实失败包络/HTTP 状态，kit 页面按实际策略重定向 |
 | 错误路径 | 服务异常、数据库错误     | DB 失败时的 HaiResult | 服务不可用 → 错误提示页 |
 
+## 框架内置行为验收
+
+从[能力匹配](../hai-app-create/framework-reuse.md#开发前逐项匹配)中挑本次受影响的交接处。用实际页面与接口观察应用有没有正确接入内置行为，复用既有证据。导入、Props、DOM 类名、静态截图或 mock 返回成功都不足以证明完整流程。
+
+| 场景 | 执行与验收 |
+| --- | --- |
+| 查询与回显 | 准备至少两页、可区分的记录。在第 2 页改多选、日期或自定义项，确认草稿不自动请求。点击查询和按 Enter 分别验证一次提交只触发一次目标列表查询、回到第 1 页。再改草稿后翻页或排序，核对请求只带已提交条件。重置后核对请求、控件和结果 |
+| 请求与恢复 | 让较早的请求迟到，确认最终展示最新结果。分别检查首次加载、无匹配、刷新失败、重试成功，核对旧数据保留策略和错误消除。检查路由与控制器是否重复加载 |
+| 列表与表单 | 实际操作列设置、批量选择或卡片视图中启用的功能。打开新增或编辑，输入不合规则的值，核对具体规则、定位和无写入。提交失败保留输入，修正后只成功写入一次，列表同步，取消或拒绝不写入。窄屏和键盘下确认提示、底栏和焦点可达 |
+| 权限与计数 | 构造跨页命中、未命中和无权查看的记录。用不同角色发出真实请求，核对列表、总数和同范围统计，包含时间边界。结合服务层证据确认筛选先于分页，避免只检查首屏 |
+| 模板继承 | 用本次涉及的初始角色登录，核对可用入口和服务端拒绝。涉及审计时按同一业务操作核对写入及获授权查询，涉及模板重组时回归受影响的共享端 |
+
+按验收编号记录角色、数据前提、浏览器操作、请求与响应、实际存储结果和异常恢复，证据脱敏。注明受控延迟或故障注入的范围。未运行的浏览器、真实服务和原生流程分别标明原因。
+
 ## 单元测试（Vitest）
 
 ### SQLite 持久化集成示例
@@ -106,8 +118,10 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 // 内存 SQLite 隔离数据；应用服务测试同样从服务的公共入口验证结果。
 beforeAll(async () => {
+  // 使用独立的内存 SQLite。初始化成功 data 为 undefined，失败时下一条断言终止准备。
   const init = await reldb.init({ type: 'sqlite', database: ':memory:' })
   expect(init.success).toBe(true)
+  // 按给定字段定义创建 articles 表。成功 data 为 undefined，失败时测试准备不能继续。
   const table = await reldb.ddl.createTable('articles', {
     id: { type: 'TEXT', primaryKey: true },
     title: { type: 'TEXT', notNull: true },
@@ -115,15 +129,19 @@ beforeAll(async () => {
   expect(table.success).toBe(true)
 })
 afterAll(async () => {
+  // 无参数释放测试数据库资源。成功 data 为 undefined，释放失败由断言报告。
   const closed = await reldb.close()
   expect(closed.success).toBe(true)
 })
 
 describe('article persistence', () => {
   it('creates and reads the stored article', async () => {
+    // 为测试数据库的 articles 表返回 CRUD 对象。
     const articles = reldb.crud.table<{ id: string, title: string }>({ table: 'articles', dbType: 'sqlite' })
+    // 插入编号 a1、标题 Test 的文章，成功 data 包含写入统计。
     const saved = await articles.create({ id: 'a1', title: 'Test' })
     expect(saved.success).toBe(true)
+    // 按主键 a1 读取文章，成功 data 为记录或 null，测试下方验证读取值。
     const found = await articles.findById('a1')
     expect(found.success).toBe(true)
     if (found.success) expect(found.data).toEqual({ id: 'a1', title: 'Test' })
@@ -136,7 +154,7 @@ describe('article persistence', () => {
 ### Schema 校验测试模板
 
 ```typescript
-import { CreateUserSchema } from '$lib/server/schemas/user'
+import { CreateUserSchema } from '#lib/server/schemas/user.js'
 // tests/schemas/user-schema.test.ts
 import { describe, expect, it } from 'vitest'
 
@@ -174,7 +192,7 @@ describe('CreateUserSchema', () => {
 
 ### Playwright 配置
 
-优先复用 CLI 已生成的 `playwright.config.ts`。下列为 SvelteKit preview 示例；API/fullstack/Vite 使用自身已有 webServer/服务组合与 scripts，不照搬 `pnpm preview`：
+优先复用 CLI 已生成的 `playwright.config.ts`。下例适用于 SvelteKit。预览时用 `--mode test` 加载测试环境文件，检查数据库、上传和向量目录的实际路径。单设 `HAI_E2E=1` 不会让 Vite 切换模式。API、fullstack 和 Vite 单页应用沿用各自的服务组合与启动脚本。
 
 ```typescript
 // playwright.config.ts
@@ -223,8 +241,8 @@ export default defineConfig({
     screenshot: 'only-on-failure',
   },
   webServer: {
-    command: `pnpm build && pnpm preview --host ${previewHost} --port ${previewPort} --strictPort`,
-    env: { HAI_E2E: '1', BASE_URL: baseURL },
+    command: `pnpm build && pnpm preview --mode test --host ${previewHost} --port ${previewPort} --strictPort`,
+    env: { BASE_URL: baseURL },
     url: baseURL,
     reuseExistingServer: false,
     timeout: 180_000,
@@ -258,6 +276,7 @@ export async function registerViaApi(
   request: APIRequestContext,
   user: ReturnType<typeof uniqueUser>,
 ) {
+  // 用 username、email 和两次相同的密码发起注册，返回 HTTP 响应供测试查看状态。
   return request.post('/api/auth/register', {
     data: {
       username: user.username,
@@ -275,6 +294,7 @@ export async function registerAndLogin(
   prefix = 'e2e',
 ) {
   const user = uniqueUser(prefix)
+  // 用本轮生成的测试用户调用注册接口，返回响应后继续页面登录。
   await registerViaApi(request, user)
   await page.goto('/login')
   await page.fill('[name="username"]', user.username)
@@ -296,13 +316,16 @@ import { registerAndLogin } from './helpers'
 
 test.describe('Articles API', () => {
   test('GET /api/articles 未认证返回 401', async ({ request }) => {
+    // 匿名读取文章集合，预期收到 HTTP 401。
     const response = await request.get('/api/articles')
     expect(response.status()).toBe(401)
   })
 
   test('POST /api/articles 创建文章成功', async ({ page, request }) => {
+    // 以 article 前缀创建并登录测试用户，完成后页面上下文携带该会话。
     await registerAndLogin(page, request, 'article')
 
+    // 用已登录的会话提交下方文章数据，返回响应。合法标题预期 201，空标题预期 400。
     const response = await page.request.post('/api/articles', {
       data: { title: 'E2E Test Article', content: 'Test content' },
     })
@@ -314,8 +337,10 @@ test.describe('Articles API', () => {
   })
 
   test('POST /api/articles 空标题返回 400', async ({ page, request }) => {
+    // 以 article 前缀创建并登录测试用户，完成后页面上下文携带该会话。
     await registerAndLogin(page, request, 'article')
 
+    // 用已登录的会话提交下方文章数据，返回响应。合法标题预期 201，空标题预期 400。
     const response = await page.request.post('/api/articles', {
       data: { title: '', content: '' },
     })
@@ -323,8 +348,10 @@ test.describe('Articles API', () => {
   })
 
   test('GET /api/articles 认证后获取列表', async ({ page, request }) => {
+    // 以 article 前缀创建并登录测试用户，完成后页面上下文携带该会话。
     await registerAndLogin(page, request, 'article')
 
+    // 以登录会话读取文章集合，预期返回成功封装，其中 data 是数组。
     const response = await page.request.get('/api/articles')
     expect(response.ok()).toBeTruthy()
 
@@ -349,6 +376,7 @@ test.describe('Articles Page', () => {
   })
 
   test('已登录显示文章列表', async ({ page, request }) => {
+    // 以 artui 前缀注册并登录测试用户，后续页面操作共享会话。
     await registerAndLogin(page, request, 'artui')
     await page.goto('/admin/articles')
 
@@ -356,6 +384,7 @@ test.describe('Articles Page', () => {
   })
 
   test('创建文章表单提交', async ({ page, request }) => {
+    // 以 artui 前缀注册并登录测试用户，后续页面操作共享会话。
     await registerAndLogin(page, request, 'artui')
     await page.goto('/admin/articles/new')
 
@@ -364,7 +393,7 @@ test.describe('Articles Page', () => {
     await page.click('button[type="submit"]')
 
     // 验证跳转或成功提示
-    await expect(page.locator('.alert-success, .toast')).toBeVisible({ timeout: 5000 })
+    await expect(page.locator('.hai-toast-item[data-variant="success"]')).toBeVisible({ timeout: 5000 })
   })
 })
 ```
@@ -409,28 +438,37 @@ E2E 测试（Playwright）：
 - 失败验收检查错误码/状态与“没有副作用”；事务中途失败、重复回调/写入、取消/关闭等按需求检查一致性与资源退出
 
 ```typescript
-// ✅ 单元测试断言
-const result = await service.create(input)
-expect(result.success).toBe(true)
-if (result.success) {
-  expect(result.data.id).toBeDefined()
-}
+import { HaiCommonError } from '@h-ai/core'
+import { expect, it } from 'vitest'
 
-// ✅ 单元测试错误断言
-const result = await service.create(invalidInput)
-expect(result.success).toBe(false)
-if (!result.success) {
-  expect(result.error.code).toBe('VALIDATION_FAILED')
-}
+// 当前测试文件提供 service 和两份输入。错误码按应用实际约定选择。
+it('创建成功返回资源 ID', async () => {
+  const result = await service.create(input)
+  expect(result.success).toBe(true)
+  if (result.success)
+    expect(result.data.id).toBeDefined()
+})
 
-// ✅ E2E API 断言
+it('无效输入返回校验错误', async () => {
+  const result = await service.create(invalidInput)
+  expect(result.success).toBe(false)
+  if (!result.success)
+    expect(result.error.code).toBe(HaiCommonError.VALIDATION_ERROR.code)
+})
+```
+
+以下断言在 Playwright 用例中运行，使用该用例的 `request`、`page`、`input` 和 Playwright 的 `expect`。
+
+```typescript
+// E2E API 断言
+// 用下方 input 调用创建接口，预期得到 201 和成功的响应体。
 const response = await request.post('/api/articles', { data: input })
 expect(response.status()).toBe(201)
 const body = await response.json()
 expect(body.success).toBe(true)
 
 // ✅ E2E UI 断言
-await expect(page.locator('.alert-success')).toBeVisible()
+await expect(page.locator('.hai-toast-item[data-variant="success"]')).toBeVisible()
 await expect(page).toHaveURL('/admin/articles')
 ```
 
@@ -448,7 +486,7 @@ pnpm --filter <app-name> test:e2e
 # 覆盖率
 pnpm --filter <app-name> test:coverage
 
-# 全量门禁
+# 仅在用户明确要求全量验收时执行
 pnpm typecheck
 pnpm lint
 pnpm build # 构建/配置/跨包变更
@@ -459,4 +497,5 @@ pnpm test
 
 - `hai-app-create`：应用功能创建规范（TDD Green 阶段参照）
 - `hai-app-review`：应用代码审查规范（TDD Refactor 阶段参照）
-- `hai-build`：项目架构总览与 TDD 工作流导航
+- [按需求选择应用能力](../hai-app-create/development.md#将需求映射到现有能力)
+- [行为验证与 TDD 工作流](#行为验证与-tdd-工作流)

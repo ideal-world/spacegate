@@ -1,7 +1,7 @@
 import type { HaiResult } from '@h-ai/core'
 import type { SpacegateUpstreamClient } from '../src/server/upstream/spacegate-upstream-client.js'
 import { audit } from '@h-ai/audit'
-import { err, HaiCommonError, ok } from '@h-ai/core'
+import { core, HaiCommonError } from '@h-ai/core'
 import { serv } from '@h-ai/serv'
 import { spacegateContract } from 'spacegate-admin-contract'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -11,37 +11,37 @@ const ACTOR_ID = 'admin-audit-actor'
 
 function createMockClient(): SpacegateUpstreamClient {
   return {
-    configNames: vi.fn(async () => ok({ items: ['edge'], version: 1 })),
-    configGet: vi.fn(async () => ok({ item: null, version: 1 })),
-    configUpdate: vi.fn(async () => ok({ version: 2 })),
-    gatewayGet: vi.fn(async () => ok({ gateway: null, version: 2 })),
-    gatewayUpsert: vi.fn(async () => ok({ version: 3 })),
-    gatewayDelete: vi.fn(async () => ok({ version: 4 })),
-    routeList: vi.fn(async () => ok({ items: [], version: 4 })),
-    routeGet: vi.fn(async () => ok({ route: null, version: 4 })),
-    routeUpsert: vi.fn(async () => ok({ version: 5 })),
-    routeRename: vi.fn(async () => ok({ version: 6 })),
-    routeDelete: vi.fn(async () => ok({ version: 7 })),
-    pluginList: vi.fn(async () => ok({ items: [], version: 7 })),
-    pluginGet: vi.fn(async () => ok({ plugin: null, version: 7 })),
-    pluginUpsert: vi.fn(async () => ok({ version: 8 })),
-    pluginDelete: vi.fn(async () => ok({ version: 9 })),
-    pluginCatalog: vi.fn(async () => ok({ items: [], version: 9 })),
-    pluginAttrAll: vi.fn(async () => ok({ items: [], version: 9 })),
-    pluginAttr: vi.fn(async () => ok({ attr: null, version: 9 })),
-    pluginSchema: vi.fn(async () => ok({ schema: null, version: 9 })),
-    pluginWasmSchema: vi.fn(async () => ok({ schema: null, version: 9 })),
-    pluginPreviewWasmSchema: vi.fn(async () => ok({ schema: null })),
-    pluginRefresh: vi.fn(async () => ok({ items: [{ code: 'basic' }, { code: 'wasm.auth' }], version: 10 })),
-    discoveryInstances: vi.fn(async () => ok({ items: ['pod-a'], version: 10 })),
-    discoveryHealth: vi.fn(async () => ok({ health: {}, version: 10 })),
-    discoveryObservability: vi.fn(async () => ok({ nodes: [], version: 10 })),
-    discoveryReloadGateway: vi.fn(async () => ok({ version: 11 })),
-    discoveryReloadGlobal: vi.fn(async () => ok({ version: 12 })),
-    discoveryReloadRoute: vi.fn(async () => ok({ version: 13 })),
-    discoveryPreviewReloadDylibs: vi.fn(async () => ok({ executed: false, requiresConfirmation: true, preview: null, report: null, error: null, version: 13 })),
-    discoveryReloadDylibs: vi.fn(async () => ok({ executed: true, requiresConfirmation: false, preview: null, report: { updatedCodes: ['sayhello'], skippedUnchanged: 0, rejectedCount: 0, results: [] }, error: null, version: 14 })),
-    discoveryBackends: vi.fn(async () => ok({ items: [], version: 14 })),
+    configNames: vi.fn(async () => core.ok({ items: ['edge'], version: 1 })),
+    configGet: vi.fn(async () => core.ok({ item: null, version: 1 })),
+    configUpdate: vi.fn(async () => core.ok({ version: 2 })),
+    gatewayGet: vi.fn(async () => core.ok({ gateway: null, version: 2 })),
+    gatewayUpsert: vi.fn(async () => core.ok({ version: 3 })),
+    gatewayDelete: vi.fn(async () => core.ok({ version: 4 })),
+    routeList: vi.fn(async () => core.ok({ items: [], version: 4 })),
+    routeGet: vi.fn(async () => core.ok({ route: null, version: 4 })),
+    routeUpsert: vi.fn(async () => core.ok({ version: 5 })),
+    routeRename: vi.fn(async () => core.ok({ version: 6 })),
+    routeDelete: vi.fn(async () => core.ok({ version: 7 })),
+    pluginList: vi.fn(async () => core.ok({ items: [], version: 7 })),
+    pluginGet: vi.fn(async () => core.ok({ plugin: null, version: 7 })),
+    pluginUpsert: vi.fn(async () => core.ok({ version: 8 })),
+    pluginDelete: vi.fn(async () => core.ok({ version: 9 })),
+    pluginCatalog: vi.fn(async () => core.ok({ items: [], version: 9 })),
+    pluginAttrAll: vi.fn(async () => core.ok({ items: [], version: 9 })),
+    pluginAttr: vi.fn(async () => core.ok({ attr: null, version: 9 })),
+    pluginSchema: vi.fn(async () => core.ok({ schema: null, version: 9 })),
+    pluginWasmSchema: vi.fn(async () => core.ok({ schema: null, version: 9 })),
+    pluginPreviewWasmSchema: vi.fn(async () => core.ok({ schema: null })),
+    pluginRefresh: vi.fn(async () => core.ok({ items: [{ code: 'basic' }, { code: 'wasm.auth' }], version: 10 })),
+    discoveryInstances: vi.fn(async () => core.ok({ items: ['pod-a'], version: 10 })),
+    discoveryHealth: vi.fn(async () => core.ok({ health: {}, version: 10 })),
+    discoveryObservability: vi.fn(async () => core.ok({ nodes: [], version: 10 })),
+    discoveryReloadGateway: vi.fn(async () => core.ok({ version: 11 })),
+    discoveryReloadGlobal: vi.fn(async () => core.ok({ version: 12 })),
+    discoveryReloadRoute: vi.fn(async () => core.ok({ version: 13 })),
+    discoveryPreviewReloadDylibs: vi.fn(async () => core.ok({ executed: false, requiresConfirmation: true, preview: null, report: null, error: null, version: 13 })),
+    discoveryReloadDylibs: vi.fn(async () => core.ok({ executed: true, requiresConfirmation: false, preview: null, report: { updatedCodes: ['sayhello'], skippedUnchanged: 0, rejectedCount: 0, results: [] }, error: null, version: 14 })),
+    discoveryBackends: vi.fn(async () => core.ok({ items: [], version: 14 })),
   }
 }
 
@@ -67,9 +67,9 @@ describe('spacegate write procedures audit logging', () => {
     app = serv.createApp({
       contract: { spacegate: spacegateContract },
       procedures: { spacegate: createSpacegateProcedures(client) },
-      verifyToken: async () => ok({ userId: ACTOR_ID, roles: ['admin'], permissions: [] }),
+      auth: { verifyToken: async () => core.ok({ userId: ACTOR_ID, roles: ['admin'], permissions: [] }) },
     })
-    auditSpy = vi.spyOn(audit, 'log').mockResolvedValue(ok({ id: 'audit-entry-1' } as never))
+    auditSpy = vi.spyOn(audit, 'log').mockResolvedValue(core.ok({ id: 'audit-entry-1' } as never))
   })
 
   afterEach(() => {
@@ -194,7 +194,7 @@ describe('spacegate write procedures audit logging', () => {
     }))
 
     auditSpy.mockClear()
-    vi.mocked(client.gatewayDelete).mockResolvedValueOnce(err(HaiCommonError.CONFLICT, 'version mismatch'))
+    vi.mocked(client.gatewayDelete).mockResolvedValueOnce(core.err(HaiCommonError.CONFLICT, 'version mismatch'))
     const failed = await call('/spacegate/gateway/delete', { name: 'edge', version: 1 })
     expect(failed.success).toBe(false)
     expect(auditSpy).not.toHaveBeenCalled()

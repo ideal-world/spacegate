@@ -10,7 +10,6 @@ import { crypto } from '@h-ai/crypto'
 import { iam, IamConfigSchema } from '@h-ai/iam'
 import { reach, ReachConfigSchema } from '@h-ai/reach'
 import { reldb, ReldbConfigSchema } from '@h-ai/reldb'
-import { scheduler, SchedulerConfigSchema } from '@h-ai/scheduler'
 import { ServConfigSchema } from '@h-ai/serv'
 import { storage, StorageConfigSchema } from '@h-ai/storage'
 import { validateAdminPlugins } from 'spacegate-admin-contract'
@@ -48,7 +47,6 @@ async function runInitialization(plugins: readonly SpacegateAdminServerPlugin[])
     const storageConfig = StorageConfigSchema.parse(core.config.getOrThrow('storage'))
     const iamConfig = IamConfigSchema.parse(core.config.getOrThrow('iam'))
     const auditConfig = AuditInitConfigSchema.parse(core.config.get('audit') ?? {})
-    const schedulerConfig = SchedulerConfigSchema.parse(core.config.getOrThrow('scheduler'))
     if (db.type === 'sqlite' && db.database !== ':memory:')
       await mkdir(path.dirname(db.database), { recursive: true })
     requireInitialized(await reldb.init(db), 'reldb')
@@ -60,9 +58,7 @@ async function runInitialization(plugins: readonly SpacegateAdminServerPlugin[])
       requireInitialized(await reach.init(ReachConfigSchema.parse(reachConfig)), 'reach')
     requireInitialized(await iam.init({ ...iamConfig, reach }), 'iam')
     requireInitialized(await audit.init(auditConfig), 'audit')
-    requireInitialized(await scheduler.init(schedulerConfig), 'scheduler')
     await ensureRolesAndAdmin()
-    requireInitialized(scheduler.start(), 'scheduler-start')
     activePlugins = []
     if (plugins.length > 0) {
       const context = createPluginContext()
@@ -142,8 +138,6 @@ export async function closeModules(options: { readonly plugins?: readonly Spaceg
 async function cleanupModules(): Promise<void> {
   initialized = false
   cleanupPending = true
-  // 先停止领取并排空在途任务；失败时保留数据库和业务模块，供下次关闭重试。
-  await scheduler.close()
   const failures: unknown[] = []
   if (activePlugins.length > 0) {
     const pluginContext = createPluginContext()

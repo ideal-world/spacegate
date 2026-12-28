@@ -18,14 +18,14 @@ hai-framework 是通用能力和 skill 模板的源头；应用仓库消费这�
 
 ## 同步完整技能与入口
 
-通过 CLI 补齐缺失文件时，先按 [CLI 安装与命令](../hai-app-create/development.md#cli-安装与命令) 安装所需精确版本的 `@h-ai/cli` 并检查 `hai --version` / `hai --help`，再从应用根运行 `hai init`。临时使用 CLI 可隔离安装到临时目录；不为读取模板要求全局安装或改变系统级工具。
+仅同步技能时直接从对应版本的 CLI 包读取 `templates/skills/`，按[命令来源](versions.md#确认-hai-命令来源)核实版本。未发布修正从指定本地来源同步。架构专属的 AGENTS 需按目标工程渲染，可参考[同架构对照工程](migration.md#对照相同架构的模板)，不直接复制未渲染的 `.hbs`。
 
-`hai init` 只补缺失内容，即使 `--force` 也不覆盖已有 AI 规则和 skills，不能用它代替旧版本规则合并。未发布模板修正从明确本地来源同步，不能假定已发布 CLI 已包含。
+应用根的 `hai init` 会补缺失的 AI 入口和技能，也可能写入已声明模块的 YAML 及缺失的 `hai.json.deploy`。仅当这些写入在确认范围内时使用。**`hai init --force` 会重写已有模块 YAML**，仍会保留已有 AI 规则和技能文件。新旧内容需要逐项合并。
 
 1. 比较来源与应用的同名完整目录，包括 SKILL、reference/guide、脚本和资产；升级时结合旧发布模板识别应用私有覆盖。模板业务默认值服从用户当前明确要求及其指定文档；移除或改写已被需求替代的旧模板强制规则，保留仍适用的项目私有决策，不将默认 admin/user、限额或流程重新强加给应用。无冲突部分合并，真实未决冲突列出位置、双方意图和可选方案；已有明确决策不重复询问。
 2. 按目标架构选择需要的模块技能与桥接模板；不将 SvelteKit 指令套到 API/Vite 项目。保留自定义技能；上游重命名/删除的旧目录先检查调用与私有内容，不能整树覆盖或删除。
 3. 项目规则合并到 AGENTS，`.github/copilot-instructions.md` 只引用共享入口；CLAUDE 如存在，通过 `@AGENTS.md` 复用共享规则，保留用户额外规则及现有 `.claude/`，不另复制技能正文。OpenCode 的 `instructions` 直接引用 `AGENTS.md`；配置有变化时合并已有字段，不整体替换。
-4. 确保新增/修改/修复任务能到达 `hai-app-create` 与其 `development.md`，审查到达 `hai-app-review`，框架升级到达 `hai-framework-sync`。只引用目标实际交付的可选技能，不把目录缺失当成运行时能力缺失。
+4. 确保新增、修改与修复任务能到达 `hai-app-create` 的 `development.md` 和[框架复用规则](../hai-app-create/framework-reuse.md)，审查到达 `hai-app-review`，框架升级到达 `hai-framework-sync`。只引用目标实际交付的可选技能，不把目录缺失当成运行时能力缺失。
 
 Codex 原生读取根 `AGENTS.md` 并发现 `.agents/skills/`，可用 `$hai-app-create` 等名称调用；不复制额外的 `.codex/skills`。同步后验证技能列表和按需参考文件可达；列表尚未刷新时重新打开项目或开始新会话。
 

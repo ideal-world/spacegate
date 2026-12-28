@@ -8,13 +8,12 @@ import os from 'node:os'
 import path from 'node:path'
 import { audit } from '@h-ai/audit'
 import { cache } from '@h-ai/cache'
-import { core, err, HaiCommonError } from '@h-ai/core'
+import { core, HaiCommonError } from '@h-ai/core'
 import { crypto } from '@h-ai/crypto'
 import { iam } from '@h-ai/iam'
-import { reldb } from '@h-ai/reldb'
 import { serv } from '@h-ai/serv'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { createMiniappServerApp, createServerApp, createSlidingReldbTransportKeyStore, resolveTransportClientKeyTtlSeconds } from '../src/app-server.js'
+import { createMiniappServerApp, createServerApp, resolveTransportClientKeyTtlSeconds } from '../src/app-server.js'
 import { closeModules, initializeModules } from '../src/server/runtime.js'
 
 const PREFIX = '/api/v1'
@@ -272,10 +271,21 @@ describe('spacegate-admin-serv mini administration', () => {
     if (current.success)
       expect(current.data.metadata).toMatchObject({ locale: 'en-US', theme: 'light' })
     expect((await call('/profile/update', { email: 'temporary@example.com' }, userToken)).success).toBe(true)
+    // 1.0.0-rc.1 修改邮箱会递增凭据版本并使旧会话失效，重新登录后再验证清空邮箱。
+    const reloginAfterEmailSet = await call<LoginData>('/auth/login', { identifier: user.username, password: TEST_PASSWORD })
+    expect(reloginAfterEmailSet.success).toBe(true)
+    if (!reloginAfterEmailSet.success)
+      return
+    userToken = reloginAfterEmailSet.data.tokens.accessToken
     const cleared = await call<AdminUser>('/profile/update', { email: '' }, userToken)
     expect(cleared.success).toBe(true)
     if (cleared.success)
       expect(cleared.data.email).toBe('')
+    const reloginAfterEmailClear = await call<LoginData>('/auth/login', { identifier: user.username, password: TEST_PASSWORD })
+    expect(reloginAfterEmailClear.success).toBe(true)
+    if (!reloginAfterEmailClear.success)
+      return
+    userToken = reloginAfterEmailClear.data.tokens.accessToken
     const invalid = await call('/profile/avatar', { contentType: 'image/png', base64: 'PHN2Zz48L3N2Zz4=' }, userToken)
     expect(invalid.success).toBe(false)
     if (!invalid.success)
@@ -342,7 +352,7 @@ describe('spacegate-admin-serv mini administration', () => {
   it('does not write profile fields when role synchronization fails', async () => {
     const before = await iam.user.getUser(user.id)
     expect(before.success).toBe(true)
-    const sync = vi.spyOn(iam.authz, 'syncRoles').mockResolvedValueOnce(err(HaiCommonError.API_ERROR, 'Injected role persistence failure'))
+    const sync = vi.spyOn(iam.authz, 'syncRoles').mockResolvedValueOnce(core.err(HaiCommonError.API_ERROR, 'Injected role persistence failure'))
     const failed = await call('/admin/users/update', { id: user.id, role: 'admin', email: 'changed@example.com', displayName: 'Should not change' }, adminToken)
     sync.mockRestore()
     expect(failed.success).toBe(false)
@@ -353,7 +363,8 @@ describe('spacegate-admin-serv mini administration', () => {
   })
 
   it('keeps an already committed profile update successful when best-effort audit fails', async () => {
-    const log = vi.spyOn(audit, 'log').mockResolvedValueOnce(err(HaiCommonError.API_ERROR, 'Injected audit persistence failure'))
+    // 1.0.0-rc.1 中 iam.user.updateCurrentUser 会先产生内部审计，使用 mockResolvedValue 确保覆盖后续业务审计调用。
+    const log = vi.spyOn(audit, 'log').mockResolvedValue(core.err(HaiCommonError.API_ERROR, 'Injected audit persistence failure'))
     const logger = vi.spyOn(core.logger, 'error').mockImplementation(() => {})
     try {
       const result = await call<AdminUser>('/profile/update', { displayName: 'Committed profile' }, userToken)
@@ -369,7 +380,7 @@ describe('spacegate-admin-serv mini administration', () => {
   })
 
   it('rolls back roles when profile persistence fails and keeps role changes effective in active sessions', async () => {
-    const update = vi.spyOn(iam.user, 'updateUser').mockResolvedValueOnce(err(HaiCommonError.API_ERROR, 'Injected user persistence failure'))
+    const update = vi.spyOn(iam.user, 'updateUser').mockResolvedValueOnce(core.err(HaiCommonError.API_ERROR, 'Injected user persistence failure'))
     const failed = await call('/admin/users/update', { id: user.id, role: 'admin', email: 'changed@example.com' }, adminToken)
     update.mockRestore()
     expect(failed.success).toBe(false)
@@ -458,7 +469,7 @@ describe('spacegate-admin-serv mini administration', () => {
       const admin = await iam.user.getUser(adminId)
       expect(admin.success).toBe(true)
       if (admin.success)
-        expect(admin.data?.enabled).toBe(true)
+        expect(admin.data?.accountStatus).toBe('active')
     }
     finally {
       resume()
@@ -483,7 +494,7 @@ describe('spacegate-admin-serv mini administration', () => {
       call('/admin/users/update', { id: adminId, enabled: false }, loggedIn.data.tokens.accessToken),
     ])
     expect(results.filter(result => result.success)).toHaveLength(1)
-    const admins = await iam.user.listUsers({ enabled: true, include: ['roles'] })
+    const admins = await iam.user.listUsers({ accountStatus: 'active', include: ['roles'] })
     expect(admins.success).toBe(true)
     if (admins.success) {
       const surviving = admins.data.items.filter(item => item.roles?.some(role => role.code === 'admin'))
@@ -524,16 +535,16 @@ describe('spacegate-admin-serv mini administration', () => {
     expect(encryptedResponses).toBeGreaterThan(10)
   })
 
-  it('parses configurable transport client key TTL and slides expiry on active reads', async () => {
-    expect(resolveTransportClientKeyTtlSeconds(undefined)).toBe(86_400)
-    expect(resolveTransportClientKeyTtlSeconds('  ')).toBe(86_400)
+  it('parses configurable transport client key TTL within cache bounds and stores keys in cache', async () => {
+    expect(resolveTransportClientKeyTtlSeconds(undefined)).toBe(3_600)
+    expect(resolveTransportClientKeyTtlSeconds('  ')).toBe(3_600)
     expect(resolveTransportClientKeyTtlSeconds('7200')).toBe(7_200)
     expect(() => resolveTransportClientKeyTtlSeconds('0')).toThrow('HAI_CRYPTO_TRANSPORT_CLIENTKEYTTLSECONDS')
     expect(() => resolveTransportClientKeyTtlSeconds('-10')).toThrow('HAI_CRYPTO_TRANSPORT_CLIENTKEYTTLSECONDS')
     expect(() => resolveTransportClientKeyTtlSeconds('abc')).toThrow('HAI_CRYPTO_TRANSPORT_CLIENTKEYTTLSECONDS')
     expect(resolveTransportClientKeyTtlSeconds('1')).toBe(1)
-    expect(resolveTransportClientKeyTtlSeconds('2147483647')).toBe(2_147_483_647)
-    expect(() => resolveTransportClientKeyTtlSeconds('2147483648')).toThrow('HAI_CRYPTO_TRANSPORT_CLIENTKEYTTLSECONDS')
+    expect(resolveTransportClientKeyTtlSeconds('86400')).toBe(86_400)
+    expect(() => resolveTransportClientKeyTtlSeconds('86401')).toThrow('HAI_CRYPTO_TRANSPORT_CLIENTKEYTTLSECONDS')
     expect(() => resolveTransportClientKeyTtlSeconds('1.5')).toThrow('HAI_CRYPTO_TRANSPORT_CLIENTKEYTTLSECONDS')
 
     const pair = crypto.asymmetric.generateKeyPair()
@@ -541,84 +552,14 @@ describe('spacegate-admin-serv mini administration', () => {
     if (!pair.success)
       return
 
-    let clock = 1_000
-    const store = createSlidingReldbTransportKeyStore({
-      ttlSeconds: 3_600,
-      renewIntervalMs: 500,
-      now: () => clock,
-    })
-    const clientId = await store.register(pair.data.publicKey)
-    const initialRow = await reldb.sql.get<{ expires_at_ms: number }>(
-      'SELECT expires_at_ms FROM hai_crypto_transport_client_keys WHERE client_id = ?',
-      [clientId],
-    )
-    expect(initialRow.success).toBe(true)
-    if (!initialRow.success || !initialRow.data)
-      return
-
-    // 手动把过期时间往前拨 10 秒，验证节流期内不写库、跨节流期后自动顺延。
-    const shortened = Number(initialRow.data.expires_at_ms) - 10_000
-    const updated = await reldb.sql.execute(
-      'UPDATE hai_crypto_transport_client_keys SET expires_at_ms = ? WHERE client_id = ?',
-      [shortened, clientId],
-    )
-    expect(updated.success).toBe(true)
-
-    clock += 100
-    expect(await store.get(clientId)).toBe(pair.data.publicKey)
-    const throttledRow = await reldb.sql.get<{ expires_at_ms: number }>(
-      'SELECT expires_at_ms FROM hai_crypto_transport_client_keys WHERE client_id = ?',
-      [clientId],
-    )
-    expect(throttledRow.success && Number(throttledRow.data?.expires_at_ms)).toBe(shortened)
-
-    clock += 500
-    expect(await store.get(clientId)).toBe(pair.data.publicKey)
-    const renewedRow = await reldb.sql.get<{ expires_at_ms: number }>(
-      'SELECT expires_at_ms FROM hai_crypto_transport_client_keys WHERE client_id = ?',
-      [clientId],
-    )
-    expect(renewedRow.success).toBe(true)
-    if (renewedRow.success && renewedRow.data)
-      expect(Number(renewedRow.data.expires_at_ms)).toBeGreaterThan(shortened)
-
-    await store.delete?.(clientId)
-  })
-
-  it('renews an active one-second key before expiry and never revives expired keys', async () => {
-    const pair = crypto.asymmetric.generateKeyPair()
-    if (!pair.success)
-      throw new Error(pair.error.message)
-    let clock = 1_000
-    const store = createSlidingReldbTransportKeyStore({ ttlSeconds: 1, now: () => clock })
+    const store = crypto.transport.createKeyStore({ cache, ttlSeconds: 60 })
     const clientId = await store.register(pair.data.publicKey)
     try {
-      const initial = await reldb.sql.get<{ expires_at_ms: number }>(
-        'SELECT expires_at_ms FROM hai_crypto_transport_client_keys WHERE client_id = ?',
-        [clientId],
-      )
-      if (!initial.success || !initial.data)
-        throw new Error('Missing registered transport key')
-      const shortened = Number(initial.data.expires_at_ms) - 500
-      expect((await reldb.sql.execute('UPDATE hai_crypto_transport_client_keys SET expires_at_ms = ? WHERE client_id = ?', [shortened, clientId])).success).toBe(true)
-      clock += 300
       expect(await store.get(clientId)).toBe(pair.data.publicKey)
-      const renewed = await reldb.sql.get<{ expires_at_ms: number }>(
-        'SELECT expires_at_ms FROM hai_crypto_transport_client_keys WHERE client_id = ?',
-        [clientId],
-      )
-      expect(renewed.success && Number(renewed.data?.expires_at_ms)).toBeGreaterThan(shortened)
-      expect((await reldb.sql.execute('UPDATE hai_crypto_transport_client_keys SET expires_at_ms = 0 WHERE client_id = ?', [clientId])).success).toBe(true)
-      clock += 1_000
-      expect(await store.get(clientId)).toBeUndefined()
-      const expired = await reldb.sql.get<{ expires_at_ms: number }>(
-        'SELECT expires_at_ms FROM hai_crypto_transport_client_keys WHERE client_id = ?',
-        [clientId],
-      )
-      expect(expired.success && Number(expired.data?.expires_at_ms)).toBe(0)
     }
     finally {
       await store.delete?.(clientId)
     }
+    expect(await store.get(clientId)).toBeUndefined()
   })
 })

@@ -6,14 +6,13 @@
 login:
   password: ${HAI_IAM_LOGIN_PASSWORD:true}
   otp: ${HAI_IAM_LOGIN_OTP:false}
-  ldap: ${HAI_IAM_LOGIN_LDAP:false}
   apikey: ${HAI_IAM_LOGIN_APIKEY:false}
 
 # 注册与登录安全
 # 公开注册默认关闭：账号由管理员通过现有用户管理创建；需要自助注册时显式设为 true。
 register:
   enabled: ${HAI_IAM_REGISTER_ENABLED:false}
-  defaultEnabled: ${HAI_IAM_REGISTER_DEFAULTENABLED:true}
+  defaultAccountStatus: ${HAI_IAM_REGISTER_DEFAULTACCOUNTSTATUS:active}
 security:
   maxLoginAttempts: ${HAI_IAM_SECURITY_MAXLOGINATTEMPTS:5}
   lockoutDuration: ${HAI_IAM_SECURITY_LOCKOUTDURATION:900}

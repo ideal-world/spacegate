@@ -19,12 +19,12 @@
 - `config/_core.yml`：应用元信息（名称 / 版本 / 环境 / 语言），启动时由 `core.config` 加载。
 - `config/_serv.yml`：服务端运行时设置（CORS 来源等）。
 - `config/_db.yml` / `_cache.yml` / `_iam.yml` / `_storage.yml` / `_audit.yml` / `_reach.yml`：管理及开发通知配置，初始化前使用模块公开 Schema 验证。Reach 默认控制台 Provider，生产按注释替换为 SMTP/短信/API。
-- `_vecdb.yml` / `_payment.yml` / `_scheduler.yml` / `_deploy.yml`：保留未启用模块的完整注释示例；配置文件存在不代表模块已接入。先在本 workspace 安装对应依赖，再在 `src/server/runtime.ts` 按公开 Schema 校验、初始化并反序关闭，接入实际业务后按需取消注释。整份注释先去掉一层外层注释，可选字段继续按需开启。
+- `_vecdb.yml` / `_payment.yml` / `_deploy.yml`：保留未启用模块的完整注释示例；配置文件存在不代表模块已接入。先在本 workspace 安装对应依赖，再在 `src/server/runtime.ts` 按公开 Schema 校验、初始化并反序关闭，接入实际业务后按需取消注释。整份注释先去掉一层外层注释，可选字段继续按需开启。
 - `src/index.ts`：进程入口，先 `core.init({ configDir: './config' })`，再初始化 reldb → cache → crypto → storage → reach（有配置时）→ iam → audit；启动失败及退出反序释放。
 - `src/app-server.ts`：服务装配入口，挂载健康检查、OpenAPI、docs 与 procedures；应用名称 / 版本与 CORS 来源均取自上述配置。
 - `src/server/procedures/app-procedures.ts`：app 领域 procedures，对应 contract 中的 `app.info` / `app.echo` 路由。
 - `src/server/procedures/admin-procedures.ts`：认证、管理员用户/角色/审计管理和个人设置，使用 `.auth()` / `.role('admin')` 守卫。每个请求读取用户最新启用状态、角色和权限。
-- 标准认证 procedures 复用 `@h-ai/serv/features/iam`，注册、登录方式、重置与协议由 `_iam.yml` 控制；登录、退出、修改密码追加业务审计。HTTP App 类型复用公开 `ServHttpApp`。
+- 标准认证 procedures 复用 `@h-ai/serv` 的 `serv.createIamProcedures({ iam })`，注册、登录方式、重置与协议由 `_iam.yml` 控制；登录、退出、修改密码追加业务审计。HTTP App 类型复用公开 `ServHttpApp`。
 - `src/server/admin-service.ts`：角色分配、头像上传和审计编排，全部底层操作复用 hai 模块。初始使用 admin/user 两种角色；锁内重新鉴权，默认禁止管理员自删、自禁用、自降级，并补偿用户更新失败后的角色变更。业务规则可按需求替换，保留的不变量需验证并发与失败路径。
 - `tests/app-server.test.ts`：真实加密 HTTP 测试，覆盖 Cookie/受信原生刷新、RBAC、旧会话权限、并发管理操作、补偿、头像安全、偏好、审计及会话失效。
 
@@ -50,7 +50,7 @@ CLI 已生成根目录 `.env.local`，`HAI_ADMIN_DEFAULT_PASSWORD` 为每个项�
 
 ### IAM 与 LDAP 登录
 
-密码登录默认启用；公开注册默认关闭（`register.enabled=false`）。`register.defaultEnabled=true` 只决定新建（含 LDAP 自动同步）用户默认启用，不等于开放公开注册。`config/_iam.yml` 保留完整注释，LDAP 默认 `login.ldap: false`。服务包显式依赖 catalog 中的 `ldapts@9.2.0`，启用 LDAP 且未注入 `ldapClientFactory` 时由 IAM 加载默认客户端；测试只注入工厂，不访问真实目录。
+密码登录默认启用；公开注册默认关闭（`register.enabled=false`）。`register.defaultAccountStatus=active` 只决定新建（含外部提供方自动同步）用户默认状态，不等于开放公开注册。`config/_iam.yml` 保留完整注释，1.0.0-rc.1 起外部 LDAP/OAuth2 提供方通过 `externalProviders` 与 `@h-ai/credential` 管理，不再使用旧的 `login.ldap` 与 `ldap.bindDn/bindPassword` 配置。服务包显式依赖 catalog 中的 `ldapts@9.2.0`，测试只注入 `ldapClientFactory`，不访问真实目录。
 
 | 配置键 | 环境变量 | 默认值 | 说明 |
 | --- | --- | --- | --- |
@@ -66,7 +66,7 @@ CLI 已生成根目录 `.env.local`，`HAI_ADMIN_DEFAULT_PASSWORD` 为每个项�
 | `ldap.useTls` | `HAI_IAM_LDAP_USETLS` | `false` | `ldap://` 时启用 STARTTLS；`ldaps://` 已使用 TLS |
 | `ldap.connectTimeout` | `HAI_IAM_LDAP_CONNECTTIMEOUT` | `5000` | 连接/操作超时（毫秒） |
 
-首次 LDAP 登录按 `rbac.defaultRole` 同步为普通 `user`，不会按用户名或邮件域自动提权；管理员需在现有用户/角色管理中显式授予 `admin`。IAM 的 LDAP 自动同步沿用 `register.defaultEnabled`，默认已为 `true`，保证同步用户可登录；公开注册仍由 `register.enabled=false` 保持关闭。密码登录与 LDAP 登录都写入审计（`action=login`、`resource=auth`），LDAP 记录附带 `{ strategy: 'ldap' }`；审计与日志不包含密码或绑定密码。首个管理员仍由 `HAI_ADMIN_DEFAULT_PASSWORD` 在用户表为空时创建，已有用户时不会重设密码。
+首次 LDAP 登录按 `rbac.defaultRole` 同步为普通 `user`，不会按用户名或邮件域自动提权；管理员需在现有用户/角色管理中显式授予 `admin`。IAM 的外部提供方自动同步沿用 `register.defaultAccountStatus`，默认已为 `active`，保证同步用户可登录；公开注册仍由 `register.enabled=false` 保持关闭。密码登录与 LDAP 登录都写入审计（`action=login`、`resource=auth`），LDAP 记录附带 `{ strategy: 'ldap' }`；审计与日志不包含密码或绑定密码。首个管理员仍由 `HAI_ADMIN_DEFAULT_PASSWORD` 在用户表为空时创建，已有用户时不会重设密码。
 
 ### 微信小程序原生通道
 

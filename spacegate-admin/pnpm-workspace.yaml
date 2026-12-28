@@ -34,30 +34,30 @@ catalog:
   '@aparajita/capacitor-secure-storage': 8.0.1
   '@capacitor/android': 8.5.3
   '@capacitor/app': 8.1.2
-  '@capacitor/camera': 8.2.5
+  '@capacitor/camera': 8.2.6
   '@capacitor/cli': 8.5.3
-  '@capacitor/core': 8.5.3
+  '@capacitor/core': 8.6.0
   '@capacitor/device': 8.0.3
   '@capacitor/ios': 8.5.3
   '@capacitor/preferences': 8.0.1
   '@capacitor/push-notifications': 8.1.3
   '@capacitor/status-bar': 8.0.4
-  '@h-ai/api-client': 0.1.0-alpha.68
-  '@h-ai/api-contract': 0.1.0-alpha.68
-  '@h-ai/audit': 0.1.0-alpha.68
-  '@h-ai/cache': 0.1.0-alpha.68
-  '@h-ai/capacitor': 0.1.0-alpha.68
-  '@h-ai/cli': 0.1.0-alpha.68
-  '@h-ai/core': 0.1.0-alpha.68
-  '@h-ai/crypto': 0.1.0-alpha.68
-  '@h-ai/deploy': 0.1.0-alpha.68
-  '@h-ai/iam': 0.1.0-alpha.68
-  '@h-ai/reach': 0.1.0-alpha.68
-  '@h-ai/reldb': 0.1.0-alpha.68
-  '@h-ai/scheduler': 0.1.0-alpha.68
-  '@h-ai/serv': 0.1.0-alpha.68
-  '@h-ai/storage': 0.1.0-alpha.68
-  '@h-ai/ui': 0.1.0-alpha.68
+  '@h-ai/api-client': 1.0.0-rc.1
+  '@h-ai/api-contract': 1.0.0-rc.1
+  '@h-ai/audit': 1.0.0-rc.1
+  '@h-ai/cache': 1.0.0-rc.1
+  '@h-ai/capacitor': 1.0.0-rc.1
+  '@h-ai/cli': 1.0.0-rc.1
+  '@h-ai/core': 1.0.0-rc.1
+  '@h-ai/credential': 1.0.0-rc.1
+  '@h-ai/crypto': 1.0.0-rc.1
+  '@h-ai/deploy': 1.0.0-rc.1
+  '@h-ai/iam': 1.0.0-rc.1
+  '@h-ai/reach': 1.0.0-rc.1
+  '@h-ai/reldb': 1.0.0-rc.1
+  '@h-ai/serv': 1.0.0-rc.1
+  '@h-ai/storage': 1.0.0-rc.1
+  '@h-ai/ui': 1.0.0-rc.1
   '@iconify-json/tabler': 1.2.42
   '@iconify/tailwind4': 1.2.3
   '@inlang/paraglide-js': 2.27.0
@@ -67,14 +67,14 @@ catalog:
   '@tailwindcss/vite': 4.3.3
   '@tauri-apps/cli': 2.12.1
   '@types/node': 26.6.5
-  'bits-ui': 2.19.5
+  'bits-ui': 2.20.6
   'daisyui': 5.7.47
   'eslint': 10.12.0
   'eslint-plugin-format': 2.0.1
   'eslint-plugin-svelte': 3.23.1
   'ldapts': 9.2.0
   'rimraf': 6.1.3
-  'svelte': 5.57.2
+  'svelte': 5.57.3
   'svelte-check': 4.7.6
   'svelte-eslint-parser': 1.9.0
   'tailwindcss': 4.3.3
@@ -82,21 +82,21 @@ catalog:
   'typescript': 6.0.3
   'vite': 8.3.4
   'vitest': 4.1.11
-  'zod': 4.6.5
+  'zod': 4.6.7
 minimumReleaseAgeExclude:
-  - '@h-ai/api-client@0.1.0-alpha.68'
-  - '@h-ai/api-contract@0.1.0-alpha.68'
-  - '@h-ai/audit@0.1.0-alpha.68'
-  - '@h-ai/cache@0.1.0-alpha.68'
-  - '@h-ai/capacitor@0.1.0-alpha.68'
-  - '@h-ai/cli@0.1.0-alpha.68'
-  - '@h-ai/core@0.1.0-alpha.68'
-  - '@h-ai/crypto@0.1.0-alpha.68'
-  - '@h-ai/deploy@0.1.0-alpha.68'
-  - '@h-ai/iam@0.1.0-alpha.68'
-  - '@h-ai/reach@0.1.0-alpha.68'
-  - '@h-ai/reldb@0.1.0-alpha.68'
-  - '@h-ai/scheduler@0.1.0-alpha.68'
-  - '@h-ai/serv@0.1.0-alpha.68'
-  - '@h-ai/storage@0.1.0-alpha.68'
-  - '@h-ai/ui@0.1.0-alpha.68'
+  - '@h-ai/api-client@1.0.0-rc.1'
+  - '@h-ai/api-contract@1.0.0-rc.1'
+  - '@h-ai/audit@1.0.0-rc.1'
+  - '@h-ai/cache@1.0.0-rc.1'
+  - '@h-ai/capacitor@1.0.0-rc.1'
+  - '@h-ai/cli@1.0.0-rc.1'
+  - '@h-ai/core@1.0.0-rc.1'
+  - '@h-ai/credential@1.0.0-rc.1'
+  - '@h-ai/crypto@1.0.0-rc.1'
+  - '@h-ai/deploy@1.0.0-rc.1'
+  - '@h-ai/iam@1.0.0-rc.1'
+  - '@h-ai/reach@1.0.0-rc.1'
+  - '@h-ai/reldb@1.0.0-rc.1'
+  - '@h-ai/serv@1.0.0-rc.1'
+  - '@h-ai/storage@1.0.0-rc.1'
+  - '@h-ai/ui@1.0.0-rc.1'

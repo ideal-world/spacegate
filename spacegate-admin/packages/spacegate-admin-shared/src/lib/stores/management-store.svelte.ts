@@ -20,7 +20,7 @@ import type { HashRouter } from '../navigation/hash-router.svelte.js'
 import type { SpacegateAdminUiPlugin } from '../plugin-extension.js'
 import type { JsonRecord, PluginInstance } from '../spacegate/model.js'
 import { HaiApiClientError } from '@h-ai/api-client'
-import { setGlobalLocale } from '@h-ai/ui/i18n'
+import { ui } from '@h-ai/ui/i18n'
 import { validateAdminPlugins } from 'spacegate-admin-contract'
 import { SvelteDate } from 'svelte/reactivity'
 import { closeManagementApi, initializeManagementApi, managementApi, resolveAvatarUrl } from '../api/api-client.js'
@@ -1086,11 +1086,12 @@ export class ManagementStore {
       this.version = version
   }
 
-  async saveProfile(data: UserProfileSubmitData): Promise<void> {
-    await this.savePreferences({ displayName: data.displayName?.trim() ?? '', email: data.email?.trim() ?? '' })
+  async saveProfile(data: UserProfileSubmitData): Promise<boolean> {
+    return this.savePreferences({ displayName: data.displayName?.trim() ?? '', email: data.email?.trim() ?? '' })
   }
 
-  async savePreferences(data: ProfileUpdate): Promise<void> {
+  async savePreferences(data: ProfileUpdate): Promise<boolean> {
+    let saved = false
     await this.mutate(async () => {
       const result = await this.request(() => managementApi.profile.update(data))
       if (!result?.success)
@@ -1099,7 +1100,9 @@ export class ManagementStore {
       if (me?.success)
         this.setUser(me.data)
       this.notice = m.saved()
+      saved = true
     })
+    return saved
   }
 
   async changePassword(data: ChangePasswordFormData): Promise<void> {
@@ -1172,7 +1175,7 @@ export class ManagementStore {
       return
     this.locale = locale
     setLocale(locale, { reload: false })
-    setGlobalLocale(locale)
+    ui.setGlobalLocale(locale)
     if (typeof document !== 'undefined')
       document.documentElement.lang = locale
     this.onLocaleChange?.(locale)

@@ -4,11 +4,10 @@ import os from 'node:os'
 import path from 'node:path'
 import { audit } from '@h-ai/audit'
 import { cache } from '@h-ai/cache'
-import { core, err } from '@h-ai/core'
+import { core } from '@h-ai/core'
 import { crypto } from '@h-ai/crypto'
 import { iam } from '@h-ai/iam'
 import { reldb } from '@h-ai/reldb'
-import { HaiSchedulerError, scheduler } from '@h-ai/scheduler'
 import { storage } from '@h-ai/storage'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { closeModules, initializeModules } from '../src/server/runtime.js'
@@ -50,7 +49,7 @@ it.each([
 ])('startup explains the failed password policy and permits a clean retry: $password', async ({ password, reason }) => {
   vi.stubEnv('HAI_ADMIN_DEFAULT_PASSWORD', password)
   await expect(initializeModules()).rejects.toThrow(reason)
-  for (const module of [scheduler, audit, iam, storage, crypto, cache, reldb])
+  for (const module of [audit, iam, storage, crypto, cache, reldb])
     expect(module.isInitialized).toBe(false)
 
   // 失败后再次初始化，确认未保留半成品管理员或未释放的模块。
@@ -62,55 +61,6 @@ it.each([
     expect(users.data.total).toBe(1)
     expect(users.data.items[0]?.username).toBe('admin')
   }
-})
-
-it('starts the persistent scheduler and can execute a registered task after application startup', async () => {
-  vi.stubEnv('HAI_ADMIN_DEFAULT_PASSWORD', 'Bootstrap-scheduler-Admin123!')
-  await Promise.all([initializeModules(), initializeModules()])
-  expect(scheduler.isInitialized).toBe(true)
-  expect(scheduler.isRunning).toBe(true)
-  expect(scheduler.config?.enableDb).toBe(true)
-  expect(scheduler.setHooks({ onTaskExecute: () => ({ checked: 'runtime' }) }).success).toBe(true)
-  const registered = await scheduler.register({ id: 'runtime-check', name: '运行时检查', cron: '0 0 1 1 *' })
-  expect(registered.success).toBe(true)
-  const result = await scheduler.trigger('runtime-check')
-  expect(result.success).toBe(true)
-  if (result.success) {
-    expect(result.data.status).toBe('success')
-    expect(JSON.parse(result.data.result ?? 'null')).toEqual({ checked: 'runtime' })
-  }
-  await closeModules()
-  expect(scheduler.isRunning).toBe(false)
-  expect(scheduler.isInitialized).toBe(false)
-  expect(reldb.isInitialized).toBe(false)
-})
-
-it.each(['init', 'start'] as const)('rejects startup and releases dependencies when scheduler %s fails', async (operation) => {
-  vi.stubEnv('HAI_ADMIN_DEFAULT_PASSWORD', 'Bootstrap-scheduler-Admin123!')
-  const failure = err(HaiSchedulerError.INIT_FAILED, 'scheduler unavailable')
-  if (operation === 'init')
-    vi.spyOn(scheduler, 'init').mockResolvedValueOnce(failure)
-  else
-    vi.spyOn(scheduler, 'start').mockReturnValueOnce(failure)
-  await expect(initializeModules()).rejects.toThrow(/scheduler unavailable/)
-  for (const module of [scheduler, audit, iam, storage, crypto, cache, reldb])
-    expect(module.isInitialized).toBe(false)
-
-  await initializeModules()
-  expect(scheduler.isRunning).toBe(true)
-})
-
-it('keeps scheduler dependencies available when draining fails and permits a clean close retry', async () => {
-  vi.stubEnv('HAI_ADMIN_DEFAULT_PASSWORD', 'Bootstrap-scheduler-Admin123!')
-  await initializeModules()
-  vi.spyOn(scheduler, 'close').mockRejectedValueOnce(new Error('scheduler drain failed'))
-  await expect(closeModules()).rejects.toThrow(/scheduler drain failed/)
-  expect(reldb.isInitialized).toBe(true)
-  expect(audit.isInitialized).toBe(true)
-  expect(iam.isInitialized).toBe(true)
-  await closeModules()
-  expect(scheduler.isInitialized).toBe(false)
-  expect(reldb.isInitialized).toBe(false)
 })
 
 it('closes already initialized plugins in reverse order when a later plugin init fails', async () => {

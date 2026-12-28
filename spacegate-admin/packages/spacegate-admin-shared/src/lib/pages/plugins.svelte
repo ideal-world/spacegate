@@ -319,8 +319,8 @@
     gatewayFeedbackOpen = false
   }} />
   {#if store.conflict}<VersionConflictBanner {store} />{/if}
-  {#if store.error && !editorOpen && !deleting}<Alert variant="error">{store.error}</Alert>{/if}
-  {#if reloadRequired}<Alert variant="warning">{m.plugin_wasm_reload_notice()}</Alert>{/if}
+  {#if store.error && !editorOpen && !deleting}<Alert variant="info" class="border-error/40 bg-error/10 text-error">{store.error}</Alert>{/if}
+  {#if reloadRequired}<Alert variant="info" class="border-warning/40 bg-warning/10 text-base-content">{m.plugin_wasm_reload_notice()}</Alert>{/if}
   {#if syncMessage}<p class="text-sm text-error" role="alert" data-testid="wasm-sync-warning">{syncMessage}</p>{/if}
   {#snippet actions()}
     <Button variant="outline" size="sm" loading={store.loading} onclick={() => void store.refreshPlugins()}>{m.plugin_refresh()}</Button>

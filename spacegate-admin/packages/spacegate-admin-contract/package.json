@@ -1,5 +1,5 @@
 {
-  "engines": { "node": "^22.22.2 || ^24.15.0 || >=26.0.0" },
+  "engines": { "node": "^22.23.4 || ^24.22.1 || ^26.12.1" },
   "name": "spacegate-admin-contract",
   "type": "module",
   "version": "0.1.0",

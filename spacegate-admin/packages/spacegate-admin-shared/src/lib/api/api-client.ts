@@ -4,8 +4,8 @@ import type { TransportClient } from '@h-ai/crypto'
 import type { ContractRouterClient } from '@orpc/contract'
 import type { AdminContractExtension, AppInfoOutputData } from 'spacegate-admin-contract'
 import { apiClient, HaiApiClientError } from '@h-ai/api-client'
-import { err } from '@h-ai/core'
-import { crypto, TRANSPORT_PROTOCOL } from '@h-ai/crypto'
+import { core } from '@h-ai/core'
+import { crypto } from '@h-ai/crypto'
 import { assertNoReservedContractNamespace, mergeAdminContractExtensions, spacegateAdminContract } from 'spacegate-admin-contract'
 
 export type AppInfo = AppInfoOutputData
@@ -122,7 +122,7 @@ function createAutoRekeyCrypto(options: ManagementApiOptions): typeof crypto {
             else if (
               targetUrl !== keyExchangeUrl
               && response.status === 400
-              && response.headers.get(TRANSPORT_PROTOCOL.ENCRYPTED_HEADER) !== TRANSPORT_PROTOCOL.ENCRYPTED_HEADER_VALUE
+              && response.headers.get(crypto.transport.protocol.ENCRYPTED_HEADER) !== crypto.transport.protocol.ENCRYPTED_HEADER_VALUE
             ) {
               const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
               if (signal)
@@ -311,7 +311,7 @@ async function startSession(session: ManagementSession): Promise<HaiResult<void>
         return result
     }
     if (activeSession !== session)
-      return err(HaiApiClientError.NOT_INITIALIZED, 'Management API closed during initialization')
+      return core.err(HaiApiClientError.NOT_INITIALIZED, 'Management API closed during initialization')
     return await client.init({
       baseUrl: options.baseUrl,
       clientName: options.clientName,
@@ -324,7 +324,11 @@ async function startSession(session: ManagementSession): Promise<HaiResult<void>
             notify?.()
         },
       },
-      transport: { crypto: createAutoRekeyCrypto(options) },
+      transport: {
+        crypto: createAutoRekeyCrypto(options),
+        // 1.0.0-rc.1 的 keyExchangePath 为站点绝对路径，显式拼上 API 前缀以兼容非 /api/v1 部署。
+        keyExchangePath: `${new URL(options.baseUrl).pathname.replace(/\/+$/, '')}/_hai/key-exchange` as `/${string}`,
+      },
     })
   }
   finally {
@@ -335,12 +339,12 @@ async function startSession(session: ManagementSession): Promise<HaiResult<void>
 
 export async function initializeManagementApi(options: ManagementApiOptions = {}, owner: symbol = defaultOwner): Promise<HaiResult<void>> {
   if (options.requireApiBase && !options.baseUrl && !resolveRuntimeApiOrigin() && !import.meta.env.PUBLIC_API_BASE)
-    return err(HaiApiClientError.CONFIG_ERROR, 'Native applications require a configured API origin')
+    return core.err(HaiApiClientError.CONFIG_ERROR, 'Native applications require a configured API origin')
   const config = transportOptions(options)
   const headers = { ...options.headers }
   const extensions = mergeAdminContractExtensions(options.contractExtensions ?? [])
   if (activeSession && (!sameEntries(config, activeSession.options) || !sameEntries(headers, activeSession.headers) || !sameEntries(extensions, activeSession.extensions)))
-    return err(HaiApiClientError.CONFIG_ERROR, 'Management API already has active owners with different transport options or plugin contracts')
+    return core.err(HaiApiClientError.CONFIG_ERROR, 'Management API already has active owners with different transport options or plugin contracts')
 
   const session: ManagementSession = activeSession ??= {
     client: apiClient.create({ ...spacegateAdminContract, ...extensions }),
@@ -353,7 +357,7 @@ export async function initializeManagementApi(options: ManagementApiOptions = {}
   session.ready ??= startSession(session)
   const result = await session.ready
   if (result.success && !session.owners.has(owner))
-    return err(HaiApiClientError.NOT_INITIALIZED, 'Management API owner released during initialization')
+    return core.err(HaiApiClientError.NOT_INITIALIZED, 'Management API owner released during initialization')
   return result
 }
 

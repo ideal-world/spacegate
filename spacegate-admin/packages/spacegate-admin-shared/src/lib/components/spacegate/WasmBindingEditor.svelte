@@ -239,8 +239,8 @@
     <div class="min-h-0 flex-1 space-y-4 overflow-y-auto">
 
       <p class="text-sm text-base-content/70">{m.wasm_binding_description({ owner })}</p>
-      {#if unsupportedMode}<Alert variant="warning">{m.wasm_binding_unsupported()}</Alert>{/if}
-      {#if identityConflict}<Alert variant="error">{m.wasm_binding_identity_conflict()}</Alert>{/if}
+      {#if unsupportedMode}<Alert variant="info" class="border-warning/40 bg-warning/10 text-base-content">{m.wasm_binding_unsupported()}</Alert>{/if}
+      {#if identityConflict}<Alert variant="info" class="border-error/40 bg-error/10 text-error">{m.wasm_binding_identity_conflict()}</Alert>{/if}
       <section class="grid gap-3 rounded-xl border border-base-content/10 bg-base-200/30 p-3 sm:grid-cols-3" data-testid="wasm-binding-summary">
         <FormField label={m.plugin_image_url()}>
           <p class="break-all font-mono text-xs">{readString(base?.spec ?? {}, 'image_url') || readString(base?.spec ?? {}, 'url') || m.no_data()}</p>
@@ -271,7 +271,7 @@
         <textarea class="textarea textarea-bordered min-h-64 w-full font-mono" value={textConfig} oninput={event => updateText(event.currentTarget.value)} aria-label={mode === 'yaml' ? m.wasm_binding_yaml() : m.wasm_binding_xml()}></textarea>
         {#if !valid}<p class="text-sm text-error" role="alert">{m.wasm_binding_invalid_text()}</p>{/if}
       {:else}
-        {#if mode === 'schema'}<Alert variant="warning">{m.plugin_no_schema()}</Alert>{/if}
+        {#if mode === 'schema'}<Alert variant="info" class="border-warning/40 bg-warning/10 text-base-content">{m.plugin_no_schema()}</Alert>{/if}
         <JsonTextarea value={config} validate={value => asRecord(value) !== null} onchange={(value) => {
           config = cloneRecord(value)
         }} onvaliditychange={(value) => {

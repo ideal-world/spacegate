@@ -1,14 +1,12 @@
 # hai-app-create — 详细用法
 
-从 [SKILL.md](SKILL.md) 选择主题后读取对应小节。代码片段展示 API 用法；省略的业务变量、schema、依赖与 return 上下文需由应用补齐。
-
 新增、修改和修复功能前先读 [development.md](development.md)，确认适用框架能力、当前安装版本与安全边界。这里的路由/页面示例适用于 SvelteKit；API workspace 围绕已有 contract/service 扩展，fullstack 使用现有 contract/serv/shared 和所选前端，不套用 SvelteKit 目录。
 
 ## 适用场景
 
 - 新增页面（路由）
 - 新增 API 端点
-- 新增服务层模块（`$lib/server/services/`）
+- 新增服务层模块（`#lib/server/services/`）
 - 新增数据库表 / 数据模型
 - 新增业务组件
 - 修改或修复已有功能、接口和交互
@@ -45,7 +43,7 @@
 
 ## 目录结构约定
 
-以下为 SvelteKit 示例；其它架构沿当前项目目录，不生成这些文件。
+以下为 SvelteKit 示例；其他架构按 [各端职责](architecture.md) 定位，不生成这些文件。
 
 ```
 src/
@@ -136,6 +134,7 @@ import { error, redirect } from '@sveltejs/kit'
 export const load: PageServerLoad = async ({ locals }) => {
   if (!locals.session)
     redirect(303, '/auth/login')
+  // 读取当前页面的记录列表。成功 data 作为页面 items，失败时下方响应 503。
   const result = await someService.list()
   if (!result.success)
     error(503, safeLoadErrorMessage)
@@ -145,15 +144,17 @@ export const load: PageServerLoad = async ({ locals }) => {
 
 ## 创建 API 端点
 
-API workspace/fullstack 先检查 [hai-api-contract](../hai-api-contract/SKILL.md) 的内置领域 contract 与 [hai-serv](../hai-serv/SKILL.md) 的 feature procedures；应用私有接口通过现有 contract → procedure → typed client 扩展。身份/权限守卫用 serv route 的 auth/permission/role，业务资源归属在服务层检查；不添加 `+server.ts` 或 kit.validate。
+API workspace/fullstack 读取本工程随模板交付的 `hai-api-contract` 与 `hai-serv` Skills，先检查内置领域 contract 和 feature procedures。应用私有接口通过现有 contract → procedure → typed client 扩展，serv route 使用 auth/permission/role，资源归属在服务层检查，不添加 `+server.ts` 或 kit.validate。
+
+同源 SvelteKit 工程读取其 `hai-kit` Skill，沿用文件路由与既有 guard。各架构只读取实际提供的技能。
 
 ### SvelteKit RESTful 端点模板
 
-本例依赖应用提供 `service`；`toHttpError(result.error)` 是应用已有或需实现的错误边界：保留安全错误码、映射 HTTP 状态，对内部失败使用当前 locale 的安全文案且不暴露 SQL/路径/凭据。不能不分类便直接透传内部错误消息。
+本例复用应用已有的资源 `service` 和认证 hooks 提供的 `App.Locals.session`。`kit.response.fromError` 按错误契约选择 HTTP 状态并保留安全信息及请求关联。
 
 ```typescript
 // src/routes/api/[resource]/+server.ts
-import { kit } from '@h-ai/kit'
+import { type SessionData, kit } from '@h-ai/kit'
 import { z } from 'zod'
 
 const CreateSchema = z.object({
@@ -161,25 +162,44 @@ const CreateSchema = z.object({
   description: z.string().optional(),
 })
 
-// GET - 列表
-export const GET = kit.handler(async ({ locals }) => {
-  kit.guard.require(locals.session, 'resource:read')
+function requireResourcePermission(session: SessionData | null | undefined, permission: string) {
+  kit.guard.require(session && {
+    userId: session.userId,
+    roles: session.roles,
+    permissions: session.permissions,
+  }, permission)
+}
 
+// GET - 列表
+// 将接受请求上下文的列表回调包装为 GET 处理器，返回应用的 HTTP 响应。
+export const GET = kit.handler(async ({ locals }) => {
+  // 以请求会话检查 resource:read。通过时继续，未登录或无权限时中断请求。
+  requireResourcePermission(locals.session, 'resource:read')
+
+  // 调用应用服务取得记录列表。成功 data 是列表，失败交由应用映射成 HTTP 错误。
   const result = await service.list()
   if (!result.success)
-    return toHttpError(result.error)
+    // 将服务返回的 error 交给应用的错误映射，返回相应失败响应。
+    return kit.response.fromError(result.error, locals.requestId)
+  // 把查询出的列表放入成功响应 data，HTTP 状态为 200。
   return kit.response.ok(result.data)
 })
 
 // POST - 创建
+// 用创建回调构造 POST 处理器，返回新资源或校验与服务错误的响应。
 export const POST = kit.handler(async ({ request, locals }) => {
-  kit.guard.require(locals.session, 'resource:create')
+  // 为当前会话校验 resource:create 权限，校验失败时中断请求。
+  requireResourcePermission(locals.session, 'resource:create')
 
+  // 解析请求 JSON 并按 CreateSchema 校验，成功返回规范化后的创建数据。
   const data = await kit.validate.body(request, CreateSchema)
 
+  // 把校验后的 data 交给应用服务，成功 data 是新资源，失败走应用的错误映射。
   const result = await service.create(data)
   if (!result.success)
-    return toHttpError(result.error)
+    // 将服务返回的 error 交给应用的错误映射，返回相应失败响应。
+    return kit.response.fromError(result.error, locals.requestId)
+  // 将新资源 result.data 封装为 HTTP 201 成功响应。
   return kit.response.created(result.data)
 })
 ```
@@ -187,7 +207,7 @@ export const POST = kit.handler(async ({ request, locals }) => {
 ### 要点
 
 - 使用 kit.guard.require / kit.validate.body 的 SvelteKit 端点用 `kit.handler(async ({ locals, request, ... }) => { ... })` 包裹，由 handler 统一处理 throw 的 Response；其它架构用对应运行时
-- 权限守卫使用 `kit.guard.require(locals.session, 'xxx:yyy')`，它本身就是 throw 模式（未登录 throw 401、无权限 throw 403 Response），**无需**检查返回值
+- API 将已验证会话的 `userId`、`roles` 和 `permissions` 传入 `kit.guard.require`，未登录或无权限时分别抛出 401 或 403 Response，由 `kit.handler` 处理。页面 load 使用 `kit.guard.check` 并调用 SvelteKit `error`，查询 Schema 用 safeParse 后抛原生页面错误。
 - 输入校验使用 `await kit.validate.body(request, Schema)`，校验失败时 throw 400 Response，**无需**手动判断 valid
 - 返回统一使用 `kit.response.*`
 - 服务层保留上游 HaiResult 错误；本例 SvelteKit HTTP 边界按安全消息和状态转换，不能把数据库失败作为 400 或空列表成功。serv/oRPC 普通 procedure 按真实 HaiResult 包络契约验收，不照搬本例状态映射
@@ -195,47 +215,77 @@ export const POST = kit.handler(async ({ request, locals }) => {
 
 ## 创建服务层
 
-服务层位于 `$lib/server/services/`，处理业务逻辑。
+服务层位于 `#lib/server/services/`，处理业务逻辑。
+
+以下 SQLite 示例使用下文的[表结构](#schema-定义sql-ddl)和[类型定义](#类型定义)。先完成数据库初始化和建表。调用方校验标题、正文和权限，从已认证会话取得 `authorId`。创建和分页共用同一份行映射。
 
 ```typescript
-import type { HaiResult, PaginatedResult } from '@h-ai/core'
-import { core, ok } from '@h-ai/core'
+import { HaiCommonError, type HaiResult, type PaginatedResult, type PaginationOptionsInput, core } from '@h-ai/core'
 import { reldb } from '@h-ai/reldb'
 
-// Article/CreateArticleInput/ListParams 为应用类型；已完成建表。
-const articles = reldb.crud.table<Article>({
+// select 只接受列名。先转换字段名，再在服务边界校验读到的值。
+const articles = reldb.crud.table({
   table: 'articles',
   idColumn: 'id',
-  dbType: 'sqlite', // 与本例初始化后端一致；切换数据库时同步修改
-  select: ['id', 'title', 'created_at AS createdAt'],
+  dbType: 'sqlite',
+  select: ['id', 'title', 'content', 'author_id', 'status', 'created_at', 'updated_at'],
+  mapRow: row => ({
+    id: row.id,
+    title: row.title,
+    content: row.content,
+    authorId: row.author_id,
+    status: row.status,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }),
 })
 
 export async function createArticle(input: CreateArticleInput): Promise<HaiResult<Article>> {
-  const article = { ...input, id: core.id.generate(), createdAt: new Date().toISOString() }
-  // DB 列映射由应用定义；create 返回 ExecuteResult，不是 Article。
-  const result = await articles.create({ id: article.id, title: article.title, created_at: article.createdAt })
-  if (!result.success) return result
-  return ok(article)
+  const id = core.id.generate()
+  // 写入和回读共用事务。任一步返回失败都会回滚。
+  return reldb.tx.wrapResult(async (tx) => {
+    const written = await articles.create({
+      id,
+      title: input.title,
+      content: input.content ?? null,
+      author_id: input.authorId,
+    }, tx)
+    if (!written.success)
+      return written
+    // create 只返回写入统计。按主键读取数据库生成的状态和时间。
+    const saved = await articles.getById(id, tx)
+    if (!saved.success)
+      return saved
+    const parsed = ArticleSchema.safeParse(saved.data)
+    return parsed.success
+      ? core.ok(parsed.data)
+      : core.err(HaiCommonError.INTERNAL_ERROR, 'Invalid stored article', parsed.error)
+  })
 }
 
-export async function listArticles(params: ListParams): Promise<HaiResult<PaginatedResult<Article>>> {
-  return articles.findPage({ pagination: params })
+export async function listArticles(params: PaginationOptionsInput): Promise<HaiResult<PaginatedResult<Article>>> {
+  // 按调用方的页码和页大小读取文章，成功 data 包含 items、total、page 和 pageSize。
+  const page = await articles.findPage({ pagination: params })
+  if (!page.success)
+    return page
+  const items = ArticleSchema.array().safeParse(page.data.items)
+  return items.success
+    ? core.ok({ ...page.data, items: items.data })
+    : core.err(HaiCommonError.INTERNAL_ERROR, 'Invalid stored article', items.error)
 }
 ```
 
 ### 服务层规则
 
 - 应用领域操作沿现有契约返回 `HaiResult<T>`；纯 getter、工具、工厂与流按实际签名，不统一改造
-- 写操作需 `debug`（进入）+ `info`（成功）日志
-- 读操作仅 `debug` 日志
-- 禁止 `console.log`，使用 `core.logger`
+- 需要记录服务层操作时，使用 `core.logger` 和 [日志与错误诊断](logging.md) 约定的安全摘要。传播框架模块的 `HaiResult` 错误时保留原因和关联信息。
 - 服务层不处理 HTTP 响应格式，只返回 HaiResult
 
 ## 创建数据模型
 
 ### Schema 定义（SQL DDL）
 
-沿用当前应用的迁移/建表入口；仅开发初始化用的简单 SvelteKit 示例可在 `$lib/server/init.ts` 建表。不要把本例 SQLite DDL 无修改复制到 PostgreSQL/MySQL，迁移与索引需匹配实际数据库。
+沿用当前应用的迁移/建表入口；仅开发初始化用的简单 SvelteKit 示例可在 `#lib/server/init.ts` 建表。不要把本例 SQLite DDL 无修改复制到 PostgreSQL/MySQL，迁移与索引需匹配实际数据库。
 
 ```typescript
 const BUSINESS_SCHEMA = `
@@ -257,16 +307,19 @@ CREATE INDEX IF NOT EXISTS idx_articles_status ON articles(status);
 ### 类型定义
 
 ```typescript
-// 在服务文件或独立类型文件中定义
-interface Article {
-  id: string
-  title: string
-  content: string | null
-  authorId: string
-  status: 'draft' | 'published' | 'archived'
-  createdAt: string
-  updatedAt: string
-}
+import { z } from 'zod'
+
+// 将本段放在服务的表定义前。抽到共享文件时导出并在服务中导入相应类型与 Schema。
+const ArticleSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  content: z.string().nullable(),
+  authorId: z.string(),
+  status: z.enum(['draft', 'published', 'archived']),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+})
+type Article = z.infer<typeof ArticleSchema>
 
 interface CreateArticleInput {
   title: string
@@ -277,13 +330,13 @@ interface CreateArticleInput {
 
 ## 创建业务组件
 
-业务组件放在 `$lib/components/`，通用 UI 使用 `@h-ai/ui`。
+业务组件放在 `#lib/components/`，通用 UI 使用 `@h-ai/ui`。
 
 ```svelte
 <!-- src/lib/components/ArticleCard.svelte -->
 <script lang="ts">
-  import type { Article } from '$lib/types/article'
-  import * as m from '$lib/paraglide/messages.js'
+  import type { Article } from '#lib/types/article.js'
+  import * as m from '#lib/paraglide/messages.js'
 
   let { article, onEdit }: { article: Article, onEdit?: () => void } = $props()
 </script>
@@ -294,6 +347,7 @@ interface CreateArticleInput {
     <p>{article.content ?? ''}</p>
     {#if onEdit}
       <div class="card-actions justify-end">
+        <!-- 读取当前语言的 article_edit 文本作为按钮标签，点击时调用上层的 onEdit。 -->
         <button class="btn btn-primary" onclick={onEdit}>{m.article_edit()}</button>
       </div>
     {/if}
@@ -309,35 +363,53 @@ interface CreateArticleInput {
 - 事件回调通过 props 传入（非 `createEventDispatcher`）
 - 样式使用 TailwindCSS 4 + DaisyUI 5 class
 - 通用 UI 组件优先使用 `@h-ai/ui`，不重复实现
-- i18n 文本使用 `$lib/paraglide/messages.js` 中的 key
+- i18n 文本使用 `#lib/paraglide/messages.js` 中的 key
 
 ## 初始化顺序
 
-CLI 项目统一忽略 `**/data/`，含根目录、workspace 子目录及 `.gitkeep`；数据库/上传文件不入 Git。Fullstack 的服务端 config 始终保留 core、serv、db、cache、iam、storage、audit、reach、ai、vecdb、payment、scheduler、deploy 共 13 份 YAML，未启用模块整份注释，可选字段及替代 Provider 按块注释，`.env.example` 也保留未启用模块的注释凭据。
+CLI 项目统一忽略 `**/data/`，含根目录、workspace 子目录及 `.gitkeep`；数据库/上传文件不入 Git。每个模板只安装实际使用的模块，同时在应用 config 保留 core、serv、kit、db、cache、iam、credential、storage、audit、reach、ai、vecdb、payment、scheduler、feedback 共 15 份 YAML；纯客户端的服务端配置仅作参考。构建部署配置统一位于项目根 hai.json，未启用模块整份注释，可选字段及替代 Provider 按块注释，`.env.example` 保留全部模块变量，未启用项不进入公共环境默认值。新增功能时添加对应依赖、启用所需配置，并接入初始化、反序关闭和业务路由；添加依赖不会自动接入模块。部署扫描只纳入 externalProviders 中启用的 LDAP 目录。
 
 H5 所有页面继承根布局的 header/footer；认证页隐藏底部导航，业务页面使用 `@h-ai/ui` 的 `BottomNav` 与移动端壳样式，导航启用 centered/maxWidth/safeArea，与页面同宽。
 
-扩展这些配置前先核对当前安装版本及模块公开 Schema。在服务端 workspace 安装需要的依赖，在 `src/server/runtime.ts` 按依赖顺序校验/初始化、失败清理并反序关闭，再接入 contract/procedure。整份注释文件先去掉一层外层注释，可选块只开启需要的字段；切换 Provider 时替换旧连接块并保持名称唯一。配置文件存在不代表模块已启用。crypto.init() 无配置参数，datapipe 无生命周期，不增加虚构的 YAML。
+扩展这些配置前先核对当前安装版本及模块公开 Schema。在服务端 workspace 安装需要的依赖，在 `src/server/infrastructure/runtime.ts` 按依赖顺序校验/初始化、失败清理并反序关闭，再接入 contract/procedure。整份注释文件先去掉一层外层注释，可选块只开启需要的字段；切换 Provider 时替换旧连接块并保持名称唯一。配置文件存在不代表模块已启用。crypto.init() 无配置参数，datapipe 无生命周期，不增加虚构的 YAML。
 
-环境变量叶子覆盖只遍历 YAML 已有路径，注释键须先取消注释，或用 HAI_DB/HAI_CACHE 等整体对象覆盖。camelCase 不拆词，例如 connectTimeout → HAI_CACHE_CONNECTTIMEOUT；密钥仅写入被忽略的环境文件或部署环境。语言列表在前端/shared 的 project.inlang/settings.json 中同步，core 只配置 defaultLocale。
+宿主在 `core.init({ configDir, configSchemas })` 提供模块 Schema 后，环境变量可以补入 YAML 省略的合法字段。没有 Schema 或其他结构声明时，叶子覆盖只沿已有结构解析。数组索引只能更新已有元素。camelCase 不拆词，例如 `connectTimeout` 对应 `HAI_CACHE_CONNECTTIMEOUT`。
+
+下面用相同输入验证有无 Schema 时的区别。它只解析配置，不建立 Redis 连接。启动时仍须按实际模块校验并检查结果。
+
+```ts
+import { CacheConfigSchema } from '@h-ai/cache'
+import { core } from '@h-ai/core'
+
+const options = {
+  name: 'cache',
+  value: { type: 'redis' },
+  environment: { HAI_CACHE_CONNECTTIMEOUT: '1234' },
+}
+// 有 Schema 时结果含数字 connectTimeout，只有原结构时保留 type。
+const withSchema = core.config.resolve({ ...options, schema: CacheConfigSchema })
+const withoutSchema = core.config.resolve(options)
+```
+
+密钥仅写入被忽略的环境文件或部署环境。语言列表在前端/shared 的 project.inlang/settings.json 中同步，core 只配置 defaultLocale。
 
 Fullstack 的公共 `.env` 启用当前模块的运行参数，YAML 显式引用同名变量并保留本地回退；未启用模块与可选字段保留注释。环境文件的用途、加载优先级及私有值保存方式遵守 [环境配置规范](development.md#环境配置)，模块仍按公开 Schema 校验。
 
-复用当前应用服务端启动/关闭入口；SvelteKit 通常为 `$lib/server/init.ts`，API/fullstack 使用已有 service/serv 初始化文件。下列是启用 IAM 时的常见依赖关系，不要求无关应用安装这些模块：
+复用当前应用服务端启动/关闭入口；SvelteKit 通常为 `#lib/server/init.ts`，API/fullstack 使用已有 service/serv 初始化文件。下列是启用 IAM 时的常见依赖关系，不要求无关应用安装这些模块：
 
 ```
 core.init() → crypto.init() → reldb.init() → cache.init() → iam.init() → createBusinessTables()
 ```
 
-新增生命周期模块时按实际配置/依赖添加初始化、检查结果并反序关闭；关键依赖失败停止启动并清理已创建资源。core 无 close、datapipe 为纯函数、serv/kit/contract 为工厂或适配器，不能虚构 init/close。
+宿主可用 `core.module.createRuntime` 管理自己拥有的模块，借用的依赖由原所有者关闭。检查 `await runtime.start()` 的结果，每一步返回失败或抛错都会停止启动并反序清理已尝试的步骤。正常停机等待 `runtime.close()` 并检查结果。清理失败时保留原始错误及清理诊断，使用同一个 runtime 重试关闭。Core 无 close、Datapipe 为纯函数，Serv、Kit 和 Contract 按实际工厂或适配器契约使用。
 
 ## 容器交付
 
 仅涉及容器构建/部署变更时使用本节；普通功能开发无需每次启动镜像。
 
-- 保持脚手架 `images/*.Dockerfile`、`.dockerignore` 与 `package.json` 中 `build` / `compile` 命令与 hai.build.json同步。保留 `.gitattributes`，让 `.dockerignore`、Dockerfile 和 POSIX 脚本统一使用 LF，保持跨平台输入一致并确保 Linux 脚本可运行。
+- 保持脚手架 `images/*.Dockerfile`、`.dockerignore` 与 `package.json` 中 `build` / `compile` 命令与 hai.json 的 build/deploy 配置同步。保留 `.gitattributes`，让 `.dockerignore`、Dockerfile 和 POSIX 脚本统一使用 LF，保持跨平台输入一致并确保 Linux 脚本可运行。
 - Podman 多阶段构建保持 `--format docker --jobs=1`；前者保留 `HEALTHCHECK`，后者避免部分 Podman 5.8/Buildah 组合在并行 stage 构建时触发内部 semaphore panic。
-- 先复制 lockfile、workspace 配置与构建器准备的 `images/dependencies/` 安装输入执行 `pnpm fetch --ignore-scripts`，再复制源码并离线安装、构建；fetch、安装和 `pnpm pm deploy` 共用 pnpm store，安装与生产依赖整理共用 SQLite 驱动缓存，避免重复下载，兼容新增 workspace、本地归档与补丁。
+- 先复制 lockfile、workspace 配置与构建器准备的 `images/dependencies/` 安装输入执行 `pnpm fetch --ignore-scripts`，再离线安装、复制源码并构建；fetch、安装和 `pnpm pm deploy` 共用 pnpm store，安装与生产依赖整理共用 SQLite 驱动缓存，使源码变化复用下载与安装层，兼容新增 workspace、本地归档与补丁。
 - 默认容器面向 CPU 运行或远程 AI 服务，Dockerfile 设置 `ONNXRUNTIME_NODE_INSTALL_CUDA=skip`，跳过额外 CUDA/TensorRT 下载；使用宿主机 GPU 时定制镜像和运行参数，不修改本机 npm 或全局 AI/GPU 配置。
 - SvelteKit 服务使用 Node adapter；纯 Vite 前端使用带 SPA fallback 的静态镜像；fullstack 的 Service 与 Web 分别交付，Service 直接监听且不增加转发进程。
 - Web 的 `PUBLIC_*` 部署配置在容器启动时生成静态运行时配置，不作为 build arg 烘焙，确保同一镜像可跨环境部署。
@@ -355,7 +427,7 @@ core.init() → crypto.init() → reldb.init() → cache.init() → iam.init() �
 - [ ] 页面使用 Svelte 5 Runes 语法
 - [ ] API 端点有权限守卫与输入校验
 - [ ] 服务层和调用方遵循实际返回/抛错/流契约，不能以 HTTP 成功替代业务状态成功
-- [ ] 日志级别正确（读 debug / 写 debug+info / 失败 warn|error）
+- [ ] 已验证 [日志与错误诊断](logging.md) 的日志级别、失败原因、关联编号和脱敏字段
 - [ ] 禁止 `console.log`、`any`、硬编码密钥
 - [ ] 用户可见文本走 i18n
 - [ ] 涉及容器交付时，镜像启动及配置/环境变量/数据目录行为已验证
@@ -365,8 +437,8 @@ core.init() → crypto.init() → reldb.init() → cache.init() → iam.init() �
 
 ## 相关 Skills
 
-- `hai-build`：项目架构与模块初始化顺序
-- `hai-app-tests`：TDD 测试规范（Red 阶段详细指引）
+- [模块初始化顺序及失败清理](#初始化顺序)
+- [行为验证与 TDD 工作流](../hai-app-tests/reference.md#行为验证与-tdd-工作流)
 - `hai-app-review`：代码审查规范（Refactor 阶段参照）
 - `hai-kit`：SvelteKit 集成的完整 API
 - `hai-ui`：UI 组件库使用

@@ -2,11 +2,13 @@ import type { HaiResult } from '@h-ai/core'
 import type { TransportClient } from '@h-ai/crypto'
 import type { LdapClientFactory } from '@h-ai/iam'
 import type { AdminUser } from 'spacegate-admin-contract'
+import { createHash, randomBytes } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { audit } from '@h-ai/audit'
-import { core, err, ok } from '@h-ai/core'
+import { core } from '@h-ai/core'
+import { credential } from '@h-ai/credential'
 import { crypto } from '@h-ai/crypto'
 import { HaiIamError, iam, IamConfigSchema } from '@h-ai/iam'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -15,6 +17,7 @@ import { closeModules, initializeModules } from '../src/server/runtime.js'
 
 const PREFIX = '/api/v1'
 const TEST_PASSWORD = 'LdapTest123!'
+const LDAP_BIND_DN = 'cn=service,dc=example,dc=com'
 const LDAP_BIND_PASSWORD = 'LdapBindSecret456!'
 const LDAP_USER_PASSWORD = 'LdapUserSecret789!'
 const CHANGED_PASSWORD = 'LdapChanged123!'
@@ -28,8 +31,15 @@ interface LoginData {
 interface LdapEntryFixture {
   dn: string
   username: string
+  entryUuid?: string
   email?: string
   displayName?: string
+}
+
+/** 根据用户名生成稳定 UUIDv4 格式标识，满足 1.0.0-rc.1 的 entryUUID 校验。 */
+function fixtureEntryUuid(username: string): string {
+  const hex = createHash('sha256').update(username).digest('hex').slice(0, 32)
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`
 }
 
 interface LdapFixture {
@@ -59,21 +69,22 @@ function createLdapFactory(fixture: LdapFixture): LdapClientFactory {
     if (fixture.throws)
       throw new Error('LDAP endpoint unavailable')
     if (fixture.connectionFails)
-      return err(HaiIamError.LDAP_CONNECTION_FAILED)
-    return ok({
-      async bind(dn, password) {
-        if (dn === config.bindDn)
-          return fixture.adminBindFails ? err(HaiIamError.LDAP_BIND_FAILED) : ok(undefined)
+      return core.err(HaiIamError.LDAP_CONNECTION_FAILED)
+    return core.ok({
+      async bind(dn: string, password: string) {
+        if (dn === LDAP_BIND_DN)
+          return fixture.adminBindFails ? core.err(HaiIamError.LDAP_BIND_FAILED) : core.ok(undefined)
         if (password !== LDAP_USER_PASSWORD)
-          return err(HaiIamError.LDAP_BIND_FAILED)
-        return ok(undefined)
+          return core.err(HaiIamError.LDAP_BIND_FAILED)
+        return core.ok(undefined)
       },
       async search() {
         if (fixture.searchFails)
-          return err(HaiIamError.LDAP_SEARCH_FAILED)
-        return ok((fixture.entries ?? []).map(entry => ({
+          return core.err(HaiIamError.LDAP_SEARCH_FAILED)
+        return core.ok((fixture.entries ?? []).map(entry => ({
           dn: entry.dn,
           attributes: {
+            [config.identityAttribute]: entry.entryUuid ?? fixtureEntryUuid(entry.username),
             [config.usernameAttribute]: entry.username,
             [config.emailAttribute]: entry.email ?? `${entry.username}@example.com`,
             [config.displayNameAttribute]: entry.displayName ?? entry.username,
@@ -81,7 +92,7 @@ function createLdapFactory(fixture: LdapFixture): LdapClientFactory {
         })))
       },
       async unbind() {
-        return ok(undefined)
+        return core.ok(undefined)
       },
     })
   }
@@ -107,25 +118,47 @@ describe('iam password/LDAP, role enforcement and audit', () => {
     core.init({ configDir: './config' })
     await initializeModules()
 
-    // runtime 已创建角色与首个管理员；重新初始化 IAM 以启用 LDAP 并注入测试工厂。
-    // 从原始配置重新解析，避免读取 iam.config 时敏感键已被脱敏。
+    // 1.0.0-rc.1 起外部 LDAP 绑定凭据通过 @h-ai/credential 管理，目录配置收敛到 externalProviders。
+    const credentialInit = await credential.init({
+      activeKeyId: 'test',
+      keys: { test: randomBytes(32).toString('base64') },
+    })
+    if (!credentialInit.success)
+      throw new Error(credentialInit.error.message)
+    const createdCred = await credential.create({
+      id: 'corp-ldap',
+      name: 'Corp LDAP',
+      service: 'ldap',
+      target: 'ldap://127.0.0.1:389',
+      purpose: 'login',
+      value: { type: 'password', username: LDAP_BIND_DN, password: LDAP_BIND_PASSWORD },
+    })
+    if (!createdCred.success)
+      throw new Error(createdCred.error.message)
+    const allowedCred = await credential.authorize('corp-ldap', true)
+    if (!allowedCred.success)
+      throw new Error(allowedCred.error.message)
+
+    // runtime 已创建角色与首个管理员；重新初始化 IAM 以启用外部 LDAP 提供方并注入测试工厂。
     const config = IamConfigSchema.parse(core.config.getOrThrow('iam'))
     const reinitialized = await iam.init({
       ...config,
-      login: { ...config.login, ldap: true },
-      // IAM 的 LDAP 自动同步沿用 register.defaultEnabled；启用 LDAP 的部署需同时打开该开关。
-      register: { ...config.register, defaultEnabled: true },
-      ldap: {
-        url: 'ldap://127.0.0.1:389',
-        bindDn: 'cn=service,dc=example,dc=com',
-        bindPassword: LDAP_BIND_PASSWORD,
-        searchBase: 'ou=users,dc=example,dc=com',
-        searchFilter: '(uid={{username}})',
-        usernameAttribute: 'uid',
-        emailAttribute: 'mail',
-        displayNameAttribute: 'cn',
-        useTls: false,
-        connectTimeout: 5000,
+      // IAM 的外部提供方自动同步沿用 register.defaultAccountStatus；启用 LDAP 的部署需设为 active。
+      register: { ...config.register, defaultAccountStatus: 'active' },
+      externalProviders: {
+        'corp-ldap': {
+          kind: 'ldap',
+          label: 'Corp LDAP',
+          credentialRef: 'corp-ldap',
+          url: 'ldap://127.0.0.1:389',
+          searchBase: 'ou=users,dc=example,dc=com',
+          searchFilter: '(uid={{username}})',
+          usernameAttribute: 'uid',
+          emailAttribute: 'mail',
+          displayNameAttribute: 'cn',
+          useTls: false,
+          connectTimeout: 5000,
+        },
       },
       ldapClientFactory: injectedLdapFactory,
     })
@@ -159,6 +192,7 @@ describe('iam password/LDAP, role enforcement and audit', () => {
 
   afterAll(async () => {
     transport?.destroy()
+    await credential.close()
     await closeModules()
     vi.unstubAllEnvs()
     await rm(storageRoot, { recursive: true, force: true })
@@ -195,7 +229,8 @@ describe('iam password/LDAP, role enforcement and audit', () => {
     expect(stored.success).toBe(true)
     if (stored.success) {
       expect(stored.data?.roles?.map(role => role.code)).toEqual(['user'])
-      expect(stored.data?.metadata).toMatchObject({ authSource: 'ldap' })
+      // 1.0.0-rc.1 不再写入 metadata.authSource，外部首登用户通过 localPasswordPending 标记。
+      expect(stored.data?.localPasswordPending).toBe(true)
     }
 
     // 普通用户不能调用任何 SpaceGate 管理 procedure；守卫在访问 Rust 上游前拒绝。
@@ -259,7 +294,7 @@ describe('iam password/LDAP, role enforcement and audit', () => {
     const thrown = await call('/auth/login/ldap', { username: 'connection-throw', password: LDAP_USER_PASSWORD })
     expect(thrown.success).toBe(false)
     if (!thrown.success)
-      expect(thrown.error.code).toBe(HaiIamError.LDAP_CONNECTION_FAILED.code)
+      expect(thrown.error.code).toBe('hai:credential:022')
   })
 
   it('writes audit rows for password login, LDAP login, logout, password change and admin writes', async () => {

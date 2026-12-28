@@ -1,50 +1,26 @@
 ---
 name: hai-ai
-description: "接入 @h-ai/ai 的 LLM、工具/MCP、RAG、会话记忆、图像、语音及 A2A。"
+description: "接入 @h-ai/ai 的模型调用、流式输出、工具/MCP、RAG、记忆、图像、语音、A2A 或 ACP。"
 ---
 
 # hai-ai
 
-## 能力契约
+先核对版本、服务端或浏览器入口，以及当前任务的模型和状态依赖。通常先检查 `ai.init()` 结果，再运行领域操作；`ai.tools.adapt`、`ai.stream` 和本地模式的 `ai.file.parse` 可独立使用。生产状态使用 [共享 Store](reference.md#初始化与依赖)，临时 Store 用于开发或显式测试。
 
-| 项目 | 契约 |
+接入模型前先核对已有模型路由、流事件、工具适配和知识检索流程。有前端时先查相应 AI 场景组件。应用提供资源授权、业务工具和内容策略，不在页面另写同一流解析或任务状态管理。
+
+| 任务 | 读取 |
 | --- | --- |
-| 能力 | 接入 @h-ai/ai 的 LLM、工具/MCP、RAG、会话记忆、图像、语音及 A2A |
-| 适用场景 | AI 应用服务端集成或浏览器代理接入 |
-| 输入 | AIConfigInput、消息/音频/图片、scope、AbortSignal |
-| 输出 | 领域操作为 HaiResult；流为 AsyncIterable，迭代可抛错 |
-| 限制 | tools/stream 无需 init；其他领域先初始化。生产须先初始化共享 PostgreSQL/MySQL + 网络 vecdb 或传 stateScope=shared 的 Provider；临时 Store 仅开发/测试，关闭后丢失。工具调用仍需业务授权。 |
+| 配置模型、回退、LLM 或流式处理 | [使用指南](guide.md#配置要点)、[LLM API](reference.md#llm) 或 [流式处理](guide.md#流式处理) |
+| 工具定义与适配、MCP、媒体处理 | [AI 工具指南](tools.md) |
+| Embedding、RAG、Knowledge、Memory 和 Context | [记忆、RAG 与知识库](guide.md#记忆rag-与知识库) 或 [Context 管理器](guide.md#context-管理器) |
+| 服务端音频或图像、浏览器录制与播放 | [Audio](reference.md#audio)、[Image](reference.md#image) 或 [浏览器端](reference.md#浏览器端) |
+| A2A 连接与发布 | [A2A](reference.md#a2a) |
+| ACP 会话、事件、受管容器或 worktree | [ACP 接入](acp.md) |
+| 模型、MCP、检索源与运行环境的配置和数据库清单 | [资源清单](resources.md) |
 
-## 使用路径
+检查 HaiResult 的 `success`，按流迭代的实际抛错处理失败、取消和清理。浏览器与代理沿可信会话绑定调用者及主体，语音使用一次性票据。共享 Memory/Context 显式传入主体与 scope，跨节点读取前加载实际快照。工具、过期生成或未知外部效果先查证，再决定恢复。
 
-- 先选择完整结果还是流式 API；不要对 AsyncIterable 取 `.success`。流取消/错误须结束播放器和连接。
-- Memory/Context 用 objectId/sessionId 隔离主体；Context scope 必填，跨节点读先 reload/restore，manual pending 可跨节点按 turnId 幂等提交实际文本。共享 Store 必须实现版本 CAS/存储端期限；过期生成不自动重放外部副作用。
-- Mem0 生产须实际映射持久 Qdrant；内存回退开关不能绕过。列表/条件清理最多 1000 条主体原始候选，超限检查 `MEMORY_LIST_INCOMPLETE`；禁止把截断结果当完整 total。
-- HTTP AI 使用 `@h-ai/api-client` 的 typed 领域方法；A2A 由应用定义并绑定自己的 contract；`@h-ai/ai/client` 只提供独立 `createAudioClient`，不再封装字符串路径 HTTP 或重复 SSE helper。
-- 语音客户端用一次性 ticket，不能把 IAM access token 放 URL；按 segment_started 的真实格式解码。
-- 压缩超过硬预算须停止模型请求；不能失败后发送原始超长消息。
+## 分布式提取与订阅
 
-## 按需参考
-
-详细配置、API 签名、错误码和范本在 [guide.md](guide.md)。按下列标题定位所需小节，不默认通读；用例中的业务变量需结合当前应用补齐。
-
-- 使用边界
-- 初始化与关闭
-- 配置要点
-- 常用 API
-- LLM + 工具调用
-- 流式处理
-- 临时模型（tempModel）
-- MCP 服务器
-- 记忆、RAG 与知识库
-- Context 管理器
-- 语音（Audio）
-- 文生图（Image）
-- SvelteKit API 端点模式
-- 质量与安全检查
-
-补充类型/错误码与范本见 [reference.md](reference.md)，仅在上述用法不足时读取。
-
-公开 API 示例以安装包的实际入口为准；框架源码中的内部工厂例子仅供模块维护。HaiResult 调用先检查 success，流与浏览器 AudioClient 按显式抛错契约处理；Context flush 失败和 A2A 未知外部效果不得盲目重放。
-
-Node 自定义 SSE 使用 ai.stream 的统一编解码，不用 split/trim 手拆上游事件；encoder 的非法元数据会显式抛错。Anthropic/MiMo 的真实 HTTP 流在退出和取消时释放正文，EOF 不伪造未完成事件，不自动重连或重放业务。
+原生数据库记忆的 `extract` 可传 `latestOnly: true` 和稳定的 `objectId`。只允许最新受理的提取继续写入，同主体内已提交的结果保留。不同资料使用不同主体标识。A2A 使用数据库事务时快照与增量事件一起提交。换代会清理上一轮事件，禁止混用新旧写节点，恢复时成组还原快照、事件和上下文。

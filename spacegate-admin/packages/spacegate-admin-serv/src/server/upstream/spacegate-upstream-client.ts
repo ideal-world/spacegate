@@ -39,7 +39,7 @@ import type {
 } from 'spacegate-admin-contract'
 import type { z } from 'zod'
 import process from 'node:process'
-import { core, err, HaiCommonError, ok } from '@h-ai/core'
+import { core, HaiCommonError } from '@h-ai/core'
 import {
   SpacegateConfigGetOutputSchema,
   SpacegateDiscoveryHealthOutputSchema,
@@ -408,12 +408,12 @@ class SpacegateUpstreamClientImpl implements SpacegateUpstreamClient {
       return gateway
     const resource = gateway.data.gateway
     if (!isRecord(resource) || typeof resource.name !== 'string' || !resource.name)
-      return err(HaiCommonError.NOT_FOUND, 'gateway_not_found')
+      return core.err(HaiCommonError.NOT_FOUND, 'gateway_not_found')
     const response = await this.request({ method: 'GET', path: '/discovery/instance/observability', query: new URLSearchParams({ gateway: resource.name }) })
     if (!response.success)
       return response
     const parsed = SpacegateDiscoveryObservabilityOutputSchema.safeParse(response.data.body)
-    return parsed.success ? ok(parsed.data) : invalidResponse(parsed.error)
+    return parsed.success ? core.ok(parsed.data) : invalidResponse(parsed.error)
   }
 
   async discoveryHealth(): Promise<HaiResult<SpacegateDiscoveryHealthOutput>> {
@@ -498,10 +498,10 @@ class SpacegateUpstreamClientImpl implements SpacegateUpstreamClient {
     if (options.refreshVersion) {
       const refreshed = await this.readVersion(config)
       if (!refreshed.success)
-        return err(HaiCommonError.CONFLICT, 'SPACEGATE_WRITE_VERSION_UNKNOWN: The write succeeded, but its version could not be read. Refresh and verify before retrying.')
+        return core.err(HaiCommonError.CONFLICT, 'SPACEGATE_WRITE_VERSION_UNKNOWN: The write succeeded, but its version could not be read. Refresh and verify before retrying.')
       version = refreshed.data
     }
-    return ok({ body: parseBody(text), version })
+    return core.ok({ body: parseBody(text), version })
   }
 
   private async sendRust(config: SpacegateUpstreamConfig, options: RustRequestOptions, retried: boolean): Promise<HaiResult<Response>> {
@@ -541,7 +541,7 @@ class SpacegateUpstreamClientImpl implements SpacegateUpstreamClient {
       this.token = undefined
       return this.sendRust(config, options, true)
     }
-    return ok(response)
+    return core.ok(response)
   }
 
   /** 写成功后按 Rust 协议重新读取配置版本；上游写响应本身不返回新版本。 */
@@ -553,17 +553,17 @@ class SpacegateUpstreamClientImpl implements SpacegateUpstreamClient {
     await response.text()
     const version = parseVersionHeader(response.headers.get('x-server-version'))
     if (!response.ok || version === undefined)
-      return err(HaiCommonError.API_ERROR, 'Could not read the upstream configuration version')
+      return core.err(HaiCommonError.API_ERROR, 'Could not read the upstream configuration version')
     this.lastVersion = version
-    return ok(version)
+    return core.ok(version)
   }
 
   /** 获取或刷新上游 JWT；缓存在内存，401 时由调用方清除。 */
   private async getToken(config: SpacegateUpstreamConfig): Promise<HaiResult<string>> {
     if (!config.adminAk || !config.adminSk)
-      return ok('')
+      return core.ok('')
     if (this.token && this.token.expiresAt > this.now())
-      return ok(this.token.value)
+      return core.ok(this.token.value)
     if (this.loginInFlight)
       return this.loginInFlight
     const promise = this.login(config).finally(() => {
@@ -594,9 +594,9 @@ class SpacegateUpstreamClientImpl implements SpacegateUpstreamClient {
     const jwt = readJwtCookie(response.headers)
     // 配置了凭据却拿不到 JWT 通常意味着上游认证被关闭；不能静默降级为匿名访问。
     if (!jwt)
-      return err(HaiCommonError.UNAUTHORIZED, 'SpaceGate upstream login succeeded without a JWT cookie; configure allowInsecure only for an explicitly unauthenticated development upstream')
+      return core.err(HaiCommonError.UNAUTHORIZED, 'SpaceGate upstream login succeeded without a JWT cookie; configure allowInsecure only for an explicitly unauthenticated development upstream')
     this.token = { value: jwt, expiresAt: this.now() + config.tokenTtlSeconds * 1000 }
-    return ok(jwt)
+    return core.ok(jwt)
   }
 }
 
@@ -611,36 +611,36 @@ function parseVersioned<T>(
   const parsed = schema.safeParse(build(response.data.body, response.data.version))
   if (!parsed.success)
     return invalidResponse(parsed.error)
-  return ok(parsed.data)
+  return core.ok(parsed.data)
 }
 
 /** 把上游错误映射为 contract 错误码；文本 body 原样保留，便于管理界面展示。 */
 function upstreamError(status: number, text: string, serverVersion?: number): HaiResult<never> {
   const message = text.trim() || `SpaceGate upstream returned HTTP ${status}`
   if (status === 401)
-    return err(HaiCommonError.UNAUTHORIZED, message)
+    return core.err(HaiCommonError.UNAUTHORIZED, message)
   if (status === 404)
-    return err(HaiCommonError.NOT_FOUND, message)
+    return core.err(HaiCommonError.NOT_FOUND, message)
   if (status === 409) {
     const versionHint = serverVersion === undefined ? '' : `serverVersion=${serverVersion}`
-    return err(HaiCommonError.CONFLICT, versionHint ? `${versionHint}: ${message}` : message)
+    return core.err(HaiCommonError.CONFLICT, versionHint ? `${versionHint}: ${message}` : message)
   }
   if (status >= 500)
-    return err(status === 502 || status === 503 || status === 504 ? HaiCommonError.SERVICE_UNAVAILABLE : HaiCommonError.API_ERROR, message)
-  return err(HaiCommonError.API_ERROR, message)
+    return core.err(status === 502 || status === 503 || status === 504 ? HaiCommonError.SERVICE_UNAVAILABLE : HaiCommonError.API_ERROR, message)
+  return core.err(HaiCommonError.API_ERROR, message)
 }
 
 /** 网络/超时错误保持可区分，避免把上游不可达误报成业务失败。 */
 function transportError(error: unknown, method: string, path: string): HaiResult<never> {
   if (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError'))
-    return err(HaiCommonError.TIMEOUT, `SpaceGate upstream request timed out: ${method} ${path}`)
-  return err(HaiCommonError.NETWORK_ERROR, error instanceof Error ? error.message : `SpaceGate upstream request failed: ${method} ${path}`)
+    return core.err(HaiCommonError.TIMEOUT, `SpaceGate upstream request timed out: ${method} ${path}`)
+  return core.err(HaiCommonError.NETWORK_ERROR, error instanceof Error ? error.message : `SpaceGate upstream request failed: ${method} ${path}`)
 }
 
 function invalidResponse(error: z.ZodError): HaiResult<never> {
   const issue = error.issues[0]
   const detail = issue ? `${issue.path.join('.') || 'response'}: ${issue.message}` : 'invalid payload'
-  return err(HaiCommonError.API_ERROR, `Unexpected SpaceGate upstream response: ${detail}`)
+  return core.err(HaiCommonError.API_ERROR, `Unexpected SpaceGate upstream response: ${detail}`)
 }
 
 /** 构造带查询参数的完整上游 URL；base 的尾部斜杠会被去掉。 */

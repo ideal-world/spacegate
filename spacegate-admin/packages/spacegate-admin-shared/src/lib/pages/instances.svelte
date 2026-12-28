@@ -298,7 +298,7 @@
     {/if}
 
     {#if dylibError}
-      <Alert variant="error" data-testid="dylib-reload-error">{dylibError}</Alert>
+      <Alert variant="info" class="border-error/40 bg-error/10 text-error" data-testid="dylib-reload-error">{dylibError}</Alert>
     {/if}
 
     {#if dylibPreviewLoading}
@@ -352,7 +352,7 @@
       {/if}
     {:else if dylibPreview}
       {#if dylibPreview.warnings.length > 0}
-        <Alert variant="warning" title={m.instance_reload_dylibs_risk_title()} data-testid="dylib-reload-warnings">
+        <Alert variant="info" class="border-warning/40 bg-warning/10 text-base-content" title={m.instance_reload_dylibs_risk_title()} data-testid="dylib-reload-warnings">
           <ul class="list-disc space-y-1 pl-4 text-xs leading-5">
             {#each dylibPreview.warnings as warning (warning)}
               <li>{warning}</li>

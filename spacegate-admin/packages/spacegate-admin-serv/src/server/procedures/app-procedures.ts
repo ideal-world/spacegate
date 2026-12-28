@@ -1,6 +1,6 @@
 import type { ServContext } from '@h-ai/serv'
 import type { AppEchoOutputData, AppFrontendTarget, AppInfoOutputData } from 'spacegate-admin-contract'
-import { ok } from '@h-ai/core'
+import { core } from '@h-ai/core'
 import { serv } from '@h-ai/serv'
 import { appContract } from 'spacegate-admin-contract'
 
@@ -19,14 +19,14 @@ export function createAppProcedures(options: CreateAppProceduresOptions) {
   return serv
     .implement(appContract)
     .context<ServContext>()
-    .route('info', () => ok(createAppInfo(options)))
+    .route('info', () => core.ok(createAppInfo(options)))
     .route('echo', ({ input, context }) => {
       const data: AppEchoOutputData = {
         message: input.message,
         echoedAt: new Date().toISOString(),
         requestId: context.requestId,
       }
-      return ok(data)
+      return core.ok(data)
     })
     .build()
 }

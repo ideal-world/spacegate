@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { ManagementApiOptions } from 'spacegate-admin-shared'
-  import { capacitor, createCapacitorTokenStorage } from '@h-ai/capacitor'
+  import { capacitor } from '@h-ai/capacitor'
   import { core } from '@h-ai/core'
   import { Alert } from '@h-ai/ui/components/compounds/index'
   import { Button, Spinner } from '@h-ai/ui/components/primitives/index'
@@ -23,7 +23,7 @@
     }
     apiOptions = {
       clientName: 'spacegate-admin-app',
-      ...(capacitor.isNative() ? { requireApiBase: true, tokenStorage: createCapacitorTokenStorage(), headers: { 'X-HAI-Token-Transport': 'body' } } : {}),
+      ...(capacitor.isNative() ? { requireApiBase: true, tokenStorage: capacitor.createTokenStorage(), headers: { 'X-HAI-Token-Transport': 'body' } } : {}),
     }
   }
   onMount(() => {
@@ -39,7 +39,7 @@
 
 {#if startupFailed}
   <div class="mx-auto flex min-h-dvh max-w-md flex-col justify-center gap-4 p-6">
-    <Alert variant="error">{messages.operation_failed()}</Alert>
+    <Alert variant="info" class="border-error/40 bg-error/10 text-error">{messages.operation_failed()}</Alert>
     <Button onclick={() => void initialize()}>{messages.home_refresh()}</Button>
   </div>
 {:else if apiOptions}

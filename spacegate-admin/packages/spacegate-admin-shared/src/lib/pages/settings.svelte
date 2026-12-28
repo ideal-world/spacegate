@@ -3,7 +3,7 @@
   import { Card, FormField, FormLayout, PageHeader } from '@h-ai/ui/components/compounds/index'
   import { Badge, Select } from '@h-ai/ui/components/primitives/index'
   import { ChangePasswordForm, UserProfile } from '@h-ai/ui/components/scenes/iam/index'
-  import { getThemeInfo } from '@h-ai/ui/theme'
+  import { ui } from '@h-ai/ui/theme'
   import * as m from '../paraglide/messages.js'
   import { locales } from '../paraglide/runtime.js'
   import { AVAILABLE_THEMES, themeStore } from '../stores/theme-store.svelte.js'
@@ -17,7 +17,7 @@
       return m.theme_soft()
     if (theme === 'sg-night')
       return m.theme_night()
-    return getThemeInfo(theme)?.name ?? theme
+    return ui.getThemeInfo(theme)?.name ?? theme
   }
   const themeOptions = AVAILABLE_THEMES.map(theme => ({ value: theme, label: themeLabel(theme) }))
 </script>

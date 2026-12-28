@@ -1,12 +1,12 @@
 import type { CoreConfig } from '@h-ai/core'
-import type { TransportKeyStore } from '@h-ai/crypto'
 import type { ServHttpApp } from '@h-ai/serv'
 import type { SpacegateAdminServerPlugin, SpacegateAdminServerPluginContext } from './plugin-extension.js'
 import type { CreateServerProceduresOptions } from './server/procedures/index.js'
 import process from 'node:process'
 import { audit } from '@h-ai/audit'
+import { cache } from '@h-ai/cache'
 import { core } from '@h-ai/core'
-import { createReldbTransportKeyStore, crypto, parseTransportServerKeyRing } from '@h-ai/crypto'
+import { crypto } from '@h-ai/crypto'
 import { iam } from '@h-ai/iam'
 import { reldb } from '@h-ai/reldb'
 import { serv, ServConfigSchema } from '@h-ai/serv'
@@ -17,13 +17,10 @@ import { createServerProcedures } from './server/procedures/index.js'
 import { createSpacegateUpstreamClient } from './server/upstream/spacegate-upstream-client.js'
 
 const STARTED_AT = new Date().toISOString()
-const DEFAULT_TRANSPORT_CLIENT_KEY_TTL_SECONDS = 86_400
-const MAX_TRANSPORT_CLIENT_KEY_TTL_SECONDS = 2_147_483_647
-const TRANSPORT_KEY_TABLE = 'hai_crypto_transport_client_keys'
-const MAX_RENEWAL_TRACKED_CLIENTS = 10_000
-const MAX_RENEWAL_INTERVAL_MS = 5 * 60 * 1000
+const DEFAULT_TRANSPORT_CLIENT_KEY_TTL_SECONDS = 3_600
+const MAX_TRANSPORT_CLIENT_KEY_TTL_SECONDS = 86_400
 
-/** 解析传输层客户端公钥 TTL（秒）；未设置时默认 24 小时，非法值显式报错。 */
+/** 解析传输层客户端公钥 TTL（秒）；未设置时默认 1 小时，合法范围 1..86400 秒，非法值显式报错。 */
 export function resolveTransportClientKeyTtlSeconds(raw = process.env.HAI_CRYPTO_TRANSPORT_CLIENTKEYTTLSECONDS): number {
   const trimmed = raw?.trim()
   if (!trimmed)
@@ -34,96 +31,6 @@ export function resolveTransportClientKeyTtlSeconds(raw = process.env.HAI_CRYPTO
   if (!Number.isSafeInteger(seconds) || seconds <= 0 || seconds > MAX_TRANSPORT_CLIENT_KEY_TTL_SECONDS)
     throw new Error(`Invalid HAI_CRYPTO_TRANSPORT_CLIENTKEYTTLSECONDS: ${trimmed}`)
   return seconds
-}
-
-function transportKeyNowSql(dbType: string | undefined): string {
-  switch (dbType) {
-    case 'postgresql':
-      return 'CAST(FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000) AS BIGINT)'
-    case 'mysql':
-      return 'CAST(FLOOR(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3)) * 1000) AS SIGNED)'
-    default:
-      return '(CAST(strftime(\'%s\', \'now\') AS INTEGER) * 1000 + CAST(substr(strftime(\'%f\', \'now\'), 4, 3) AS INTEGER))'
-  }
-}
-
-export interface SlidingTransportKeyStoreOptions {
-  /** 客户端公钥有效期（秒），正整数且不超过 2_147_483_647。 */
-  ttlSeconds: number
-  /** 续期写库的最小间隔（毫秒），默认 TTL 的四分之一，最多五分钟。 */
-  renewIntervalMs?: number
-  /** 节流时钟，仅测试注入；数据库过期判断始终使用数据库时钟。 */
-  now?: () => number
-}
-
-/**
- * 包装 RelDB 传输层密钥存储并增加节流滑动续期。
- * 活跃客户端读取公钥时按节流间隔顺延 `expires_at_ms`，续期写入异常不阻断当前有效请求。
- */
-export function createSlidingReldbTransportKeyStore(options: SlidingTransportKeyStoreOptions): TransportKeyStore {
-  const { ttlSeconds } = options
-  const now = options.now ?? (() => Date.now())
-  const renewIntervalMs = options.renewIntervalMs
-    ?? Math.min(MAX_RENEWAL_INTERVAL_MS, Math.max(1, Math.floor((ttlSeconds * 1000) / 4)))
-  const baseStore = createReldbTransportKeyStore({ reldb, ttlSeconds })
-  const lastRenewedAt = new Map<string, number>()
-
-  function rememberRenewed(clientId: string, timestamp: number): void {
-    if (lastRenewedAt.size >= MAX_RENEWAL_TRACKED_CLIENTS && !lastRenewedAt.has(clientId)) {
-      const oldest = lastRenewedAt.keys().next().value
-      if (oldest !== undefined)
-        lastRenewedAt.delete(oldest)
-    }
-    lastRenewedAt.set(clientId, timestamp)
-  }
-
-  return {
-    get stateScope() {
-      return baseStore.stateScope
-    },
-    async register(publicKey: string) {
-      const clientId = await baseStore.register(publicKey)
-      rememberRenewed(clientId, now())
-      return clientId
-    },
-    async get(clientId: string) {
-      const publicKey = await baseStore.get(clientId)
-      if (!publicKey) {
-        lastRenewedAt.delete(clientId)
-        return undefined
-      }
-      const current = now()
-      const previous = lastRenewedAt.get(clientId) ?? 0
-      if (current - previous >= renewIntervalMs) {
-        try {
-          const nowExpr = transportKeyNowSql(reldb.config?.type)
-          const updated = await reldb.sql.execute(
-            `UPDATE ${TRANSPORT_KEY_TABLE} SET expires_at_ms = ${nowExpr} + ? WHERE client_id = ? AND (expires_at_ms IS NULL OR expires_at_ms > ${nowExpr})`,
-            [ttlSeconds * 1000, clientId],
-          )
-          if (updated.success)
-            rememberRenewed(clientId, current)
-          else
-            core.logger.warn('Failed to slide transport client key expiry', { code: updated.error.code })
-        }
-        catch (error) {
-          core.logger.warn('Failed to slide transport client key expiry', { error: error instanceof Error ? error.message : String(error) })
-        }
-      }
-      return publicKey
-    },
-    async claimRequest(clientId: string, requestId: string, expiresAt: number) {
-      return baseStore.claimRequest(clientId, requestId, expiresAt)
-    },
-    async delete(clientId: string) {
-      lastRenewedAt.delete(clientId)
-      await baseStore.delete?.(clientId)
-    },
-    async close() {
-      lastRenewedAt.clear()
-      await baseStore.close?.()
-    },
-  }
 }
 
 /** 微信小程序原生通道的 API 前缀；与主通道 `/api/v1` 完全隔离。 */
@@ -178,63 +85,73 @@ function createPluginProcedures(plugins: readonly SpacegateAdminServerPlugin[]) 
 export function createServerApp(options: { readonly plugins?: readonly SpacegateAdminServerPlugin[] } = {}): ServHttpApp {
   const plugins = options.plugins ?? []
   const extensions = contracts.validateAdminPlugins(plugins)
-  const ring = parseTransportServerKeyRing(process.env.HAI_CRYPTO_TRANSPORT_SERVERKEYRING)
+  const ring = crypto.transport.parseServerKeyRing(process.env.HAI_CRYPTO_TRANSPORT_SERVERKEYRING)
   if (!ring.success)
     throw new Error(ring.error.message)
   const coreConfig = core.config.getOrThrow<CoreConfig>('core')
   const servConfig = ServConfigSchema.parse(core.config.getOrThrow('serv'))
+  const corsConfig = servConfig.cors === false ? undefined : servConfig.cors
+  const { rateLimit: _rateLimit, ...httpConfig } = servConfig.http
   const security = serv.createRuntimeSecurityPolicy({
     environment: coreConfig.env,
-    corsOrigin: servConfig.cors.origin,
-    nativeOrigins: servConfig.cors.nativeOrigins,
+    corsOrigin: corsConfig?.origin ?? false,
+    nativeOrigins: corsConfig?.nativeOrigins,
   })
   const publicPaths = [
     ...(servConfig.http.health ? [servConfig.http.health.path, servConfig.http.health.readyPath].filter((path): path is `/${string}` => Boolean(path)) : []),
     ...(servConfig.http.openapi && security.exposeApiDocs ? [servConfig.http.openapi.path] : []),
     ...(servConfig.http.docs && security.exposeApiDocs ? [servConfig.http.docs.path] : []),
+    // 1.0.0-rc.1 要求公开二进制资源显式列入传输排除列表，避免被传输中间件按无加密请求拦截为 400。
+    `${servConfig.http.apiPrefix}/assets`,
   ]
 
   return serv.createApp({
     contract: { ...contracts.spacegateAdminContract, ...extensions },
     procedures: createPluginProcedures(plugins),
-    iam,
+    auth: { iam },
     refreshCookie: {
       secure: security.secureRefreshCookie,
       nativeTokenTransport: { isRequest: request => request.headers.get('x-hai-token-transport') === 'body'
         && ['spacegate-admin-app', 'spacegate-admin-desktop'].includes(request.headers.get('x-request-client') ?? '')
         && security.isNativeOrigin(request.headers.get('origin') ?? '') },
     },
-    // 管理业务默认强制双向加密；各节点复用受管服务端密钥环与共享 reldb 客户端 registry（支持滑动续期）。
+    // 管理业务默认强制双向加密；各节点复用受管服务端密钥环与基于 @h-ai/cache 的有界固定 TTL registry。
     transport: {
       ...(servConfig.transport || {}),
       excludePaths: publicPaths,
       crypto,
       serverKeyRing: ring.data,
-      keyStore: createSlidingReldbTransportKeyStore({ ttlSeconds: resolveTransportClientKeyTtlSeconds() }),
+      keyStore: crypto.transport.createKeyStore({ cache, ttlSeconds: resolveTransportClientKeyTtlSeconds() }),
     },
     http: {
-      ...servConfig.http,
+      ...httpConfig,
+      rateLimit: false,
       openapi: security.exposeApiDocs ? servConfig.http.openapi : false,
       docs: security.exposeApiDocs ? servConfig.http.docs : false,
     },
-    middlewares: [{
-      middleware: serv.cors({
-        origin: security.allowOrigin,
-        credentials: servConfig.cors.credentials,
-        allowedHeaders: [...new Set([...servConfig.cors.allowedHeaders, 'X-Client-Id', 'X-Encrypted', 'X-Hai-Transport', 'X-Request-Client', 'X-HAI-Token-Transport'])],
-        exposedHeaders: [...new Set([...servConfig.cors.exposedHeaders, 'X-Encrypted', 'X-Hai-Transport'])],
-      }),
-    }, {
-      path: `${servConfig.http.apiPrefix}/assets/*`,
-      middleware: serv.storageAssets({
-        storage,
-        pathPrefix: `${servConfig.http.apiPrefix}/assets/`,
-        keyPattern: /^avatars\/[\w-]+\/[\w-]+\.(png|jpg|webp)$/,
-        allowedContentTypes: ['image/png', 'image/jpeg', 'image/webp'],
-        cacheControl: 'public, max-age=31536000, immutable',
-        crossOriginResourcePolicy: 'cross-origin',
-      }),
-    }],
+    middlewares: [
+      ...(corsConfig
+        ? [{
+            middleware: serv.cors({
+              origin: security.allowOrigin,
+              credentials: corsConfig.credentials,
+              allowedHeaders: [...new Set([...corsConfig.allowedHeaders, 'X-Client-Id', 'X-Encrypted', 'X-Hai-Transport', 'X-Request-Client', 'X-HAI-Token-Transport'])],
+              exposedHeaders: [...new Set([...corsConfig.exposedHeaders, 'X-Encrypted', 'X-Hai-Transport'])],
+            }),
+          }]
+        : []),
+      {
+        path: `${servConfig.http.apiPrefix}/assets/*`,
+        middleware: serv.storageAssets({
+          storage,
+          pathPrefix: `${servConfig.http.apiPrefix}/assets/`,
+          keyPattern: /^avatars\/[\w-]+\/[\w-]+\.(png|jpg|webp)$/,
+          allowedContentTypes: ['image/png', 'image/jpeg', 'image/webp'],
+          cacheControl: 'public, max-age=31536000, immutable',
+          crossOriginResourcePolicy: 'cross-origin',
+        }),
+      },
+    ],
   })
 }
 
@@ -264,10 +181,11 @@ export function createMiniappServerApp(options: { readonly plugins?: readonly Sp
   const plugins = (options.plugins ?? []).filter(plugin => plugin.enableMiniapp === true)
   const extensions = contracts.validateAdminPlugins(plugins)
   const servConfig = ServConfigSchema.parse(core.config.getOrThrow('serv'))
+  const { rateLimit: _rateLimit, ...httpConfig } = servConfig.http
   return serv.createApp({
     contract: { ...contracts.spacegateAdminContract, ...extensions },
     procedures: createPluginProcedures(plugins),
-    iam,
+    auth: { iam },
     // 小程序无法实现 SM2；native body 通道只对固定客户端标识开放，且必须 HTTPS 终止。
     refreshCookie: {
       secure: true,
@@ -278,7 +196,8 @@ export function createMiniappServerApp(options: { readonly plugins?: readonly Sp
     },
     // 显式不传 transport，等价于关闭加密；微信 wx.request 无法实现主通道的 SM2 通道。
     http: {
-      ...servConfig.http,
+      ...httpConfig,
+      rateLimit: false,
       apiPrefix: MINIAPP_API_PREFIX,
       // 小程序通道不暴露 OpenAPI/docs，减少无加密面的探测入口。
       openapi: false,

@@ -1,351 +1,57 @@
-# hai-build — 详细用法
+# 构建参考
 
-从 [SKILL.md](SKILL.md) 选择主题后读取对应小节。代码片段展示 API 用法；省略的业务变量、schema、依赖与 return 上下文需由应用补齐。
+## 源码与静态网站
 
-应用 Node/工具链要求以当前 `package.json.engines`、lockfile 与 CI 为准。使用 Turbo 时核对影响产物的环境变量、共享配置和模式切换清理策略，并验证实际产物；不要假定应用使用框架仓库的 tsup/Turbo 私有脚本。
+先从入口和 scripts 区分 SvelteKit、独立 API、Fullstack 和 Vite SPA。独立 API 通常在 `apps/<项目>-serv`，Fullstack 后端通常在 `packages/<项目>-serv`，前端在 `apps/`。实际路径以项目为准。只在项目已使用 `@h-ai/kit/adapter` 时沿用该适配器，按项目的 Vite 插件与当前包签名切换模式。
 
-本技能帮助识别应用架构、依赖和技能。日常开发决策、安全边界与能力选择见 [development.md](../hai-app-create/development.md)。
+website 模板默认 Node SSR，只安装 Core、Kit、UI。无服务端业务依赖的站点可以显式切到完整静态预渲染：
 
-## 适用场景
-
-- 初次接触项目，需要了解整体架构与模块关系
-- 不确定应使用哪个技能来完成任务
-- 需要了解模块初始化顺序与依赖关系
-- 需要执行跨模块操作或全局配置变更
-- 多端构建切换（SSR ↔ SPA ↔ 原生 App）
-
-## 项目架构
-
-### 先辨别当前项目
-
-| 架构 | 接口/服务 | UI 与客户端 | 常见位置（以当前项目为准） |
-| --- | --- | --- | --- |
-| SvelteKit | `@h-ai/kit`、文件路由与 server services | Svelte 组件与既有数据加载 | `src/routes/`、`src/lib/server/` |
-| API workspace | `@h-ai/api-contract` + `@h-ai/serv` | 无需页面 | `apps/*-contract`、`apps/*-service` |
-| fullstack | contract + serv，共享业务结构 | Vite Svelte Web/所选原生前端，typed client | `packages/*-contract`、`packages/*-serv`、`packages/*-shared`、`apps/*` |
-| Vite SPA/原生 | 远端服务 contract | `@h-ai/api-client` 与适用平台适配 | `src/App.svelte`、`src/lib/api.ts` 或 shared 客户端 |
-
-不要从目录名称推断运行环境；沿入口、导入与 scripts 核实。下列 SvelteKit 示例只适用于对应项目。
-
-### 技术栈
-
-| 层次     | 技术                           |
-| -------- | ------------------------------ |
-| UI     | Svelte 5 (Runes)；SvelteKit 或 Vite 以项目为准 |
-| 样式     | TailwindCSS 4 + DaisyUI 5      |
-| 语言     | TypeScript 6 / 7 (strict)       |
-| 构建     | Vite + tsup                    |
-| 包管理   | pnpm 12                        |
-| 单元测试 | Vitest                         |
-| E2E 测试 | Playwright                     |
-| 原生 App | Capacitor / Tauri / 小程序适配按当前项目选择 |
-| 公共 API | oRPC contract + Hono + typed client |
-| 认证     | Bearer access token + httpOnly refresh cookie（浏览器推荐） |
-
-pnpm 专属配置放在 `pnpm-workspace.yaml`，`.npmrc` 仅用于注册表与认证。Docker 缓存层使用 `pnpm fetch` 读取锁文件；pnpm 12 的该命令不支持 `--frozen-lockfile`。后续仍通过 `pnpm install --offline --frozen-lockfile` 校验清单与锁文件一致。容器裁剪用 `pnpm pm deploy --filter <服务包> --prod <目标目录>`，确保执行内置命令，避免项目同名 `deploy` 脚本覆盖它。保留 `.gitattributes`，让 `.dockerignore`、Dockerfile 和 POSIX 脚本统一使用 LF，保持跨平台输入一致并确保 Linux 脚本可运行。
-
-### SvelteKit Adapter 模式
-
-仅在项目实际使用 SvelteKit 和 `@h-ai/kit/adapter` 时使用；Vite SPA 不配置 SvelteKit adapter，fullstack 各前端按自身 scripts 构建。
-
-| 模式    | Adapter        | 认证方式              | 部署目标                |
-| ------- | -------------- | --------------------- | ----------------------- |
-| SSR Web | adapter-node   | 项目现有 Cookie/会话管道 | Node.js 服务器          |
-| SPA     | adapter-static | Bearer access token + httpOnly refresh cookie | CDN / 静态托管          |
-| Android | adapter-static | Bearer access token + Capacitor secure storage | Capacitor → Android APK |
-| iOS     | adapter-static | Bearer access token + Capacitor secure storage | Capacitor → iOS IPA     |
-
-**Adapter 切换**：
-
-```typescript
-// svelte.config.js — 使用 kit 提供的 createAdapter
-import { createAdapter } from '@h-ai/kit/adapter'
-
-const config = {
-  kit: {
-    adapter: createAdapter(), // 根据 VITE_ADAPTER 环境变量自动选择
-  },
-}
+```sh
+HAI_BUILD_STATIC=1 PUBLIC_BASE_PATH=/docs-site pnpm build
 ```
 
-- `VITE_ADAPTER=node`（默认）→ adapter-node（SSR）
-- `VITE_ADAPTER=static` → adapter-static（SPA / 原生 App）
+将 `/docs-site` 替换为发布目录，域名根用空字符串。PowerShell 先设置相同进程环境变量，再调用 `pnpm.cmd build`。静态开关只适用于 website 的 compile，省略或设为 0 使用 SSR。静态构建拒绝服务端业务模块、自定义 API/actions、未预渲染页面和静态目录中的 `.env`、`.env.*` 及符号链接。默认健康端点不发布。用 preview 验首页、深链刷新和资源，上传 Pages/CDN 时保留 `.nojekyll`。具体路径及部署验证见 [网站挂载目录](paths.md)。
 
-### SvelteKit 目录示例
+源码与镜像构建不加载部署环境。Vite 的 `envDir` 与 SvelteKit 的 `kit.env.dir` 分开控制。开发/预览沿现有 Core loader，部署或原生宿主只提供白名单中的公开运行配置。使用临时非秘密哨兵检验两个构建入口的隔离。
 
-```
-项目根/
-  config/                         # 模块配置（YAML）
-    _core.yml                     # Core 配置（必须）
-    _db.yml                       # DB 配置（按需）
-    _cache.yml                    # Cache 配置（按需）
-    _iam.yml                      # IAM 配置（按需）
-    _storage.yml                  # Storage 配置（按需）
-    _ai.yml                       # AI 配置（按需）
-  src/
-    app.html                      # HTML 入口
-    app.d.ts                      # 全局类型声明
-    hooks.server.ts               # 服务端 Hook（模块初始化 + 请求管道）
-    lib/
-      api.ts                      # @h-ai/api-client 初始化（SPA / 原生 App 使用）
-      capacitor.ts                # Capacitor 初始化（原生 App）
-      server/
-        init.ts                   # 模块初始化入口（单例，SSR）
-      paraglide/                  # i18n 生成文件（禁止手动修改）
-      components/                 # 应用组件
-    routes/
-      +layout.svelte              # 根布局
-      +page.svelte                # 首页
-      (auth)/                     # 认证相关页面组
-      api/                        # API 端点
-        v1/                       # API v1 版本
-          payment/                # 支付端点（按需）
-  static/                         # 静态资源
-  messages/                       # i18n 翻译文件
-  capacitor.config.ts             # Capacitor 配置（原生 App）
+## 镜像和制品
+
+```sh
+hai build --target image --images web --json
 ```
 
-### 模块依赖图
+`--images` 省略时构建 `hai.json.build.images` 中全部角色，使用每项的独立 Dockerfile。镜像角色为 `serv` 和 `web`，原生 `app`/`desktop` 使用不同目标。默认最多两个镜像并行，`--concurrency 1` 串行，auto 探测优先选择可用 Podman，其次 Docker。先验证目标 Dockerfile、构建上下文及引擎可达。仅已授权修改或验证的可信构建上下文参与构建。
 
-```
-core（基础能力：配置、日志、i18n、HaiResult）
-  ├── crypto（加密：SM2/SM3/SM4）
-  ├── reldb（数据库：SQLite/PostgreSQL/MySQL）
-  ├── cache（缓存：内存/Redis）
-  ├── storage（存储：本地/S3）
-  ├── ai（AI：LLM/MCP/Agent）
-  ├── iam（身份管理）← 依赖 crypto + reldb + cache
-  ├── payment（支付）← 依赖 reldb + crypto
-  ├── api-contract（公共 HTTP API 契约）← 纯定义，依赖 core + zod + oRPC contract
-  ├── serv（Hono + oRPC API Service）← 依赖 api-contract；features 按需依赖 iam/storage/ai
-  ├── kit（SvelteKit 集成）← Hook / guard / validate / response，不定义公共 contract
-  ├── api-client（typed API 客户端）← 依赖 api-contract + oRPC client
-  ├── capacitor（原生能力）← 纯浏览器端
-  └── ui（UI 组件库）← 依赖 core
-```
+镜像记录使用工程根 `package.json.name` 的规范化身份与 `version`，不能缺省为框架或服务子包版本。引用格式为 `localhost/hai-<项目>-<角色>:<buildId>`。归档位于 `.hai/build/docker/` 下的构建批次目录，以 `latest` 记录最后成功批次的相对目录。全部目标成功并完成指针更新后才保留新批次；部署自动化使用本次回执的精确 `artifactDir`。
 
-这是常见关联；具体配置/依赖以所选模块当前版本为准。其它能力（reach/audit/scheduler/datapipe/vecdb）及同模块 feature 的任务导航见 [需求能力表](../hai-app-create/development.md#将需求映射到现有能力)。
+镜像清单统一使用 **格式 5**，域名根的 `webBasePath` 为空字符串，子目录记录实际前缀。`primaryService`、`hasWeb` 和可选端口表示完整拓扑，部分构建仍保留未选镜像的显式端口。归档记录实际 OS、架构、镜像引用及 SHA-256。构建来源 `source.dirty` 涵盖工程和所选 context/Dockerfile 的未忽略文件，跨仓库或检查不完整时为 null，发布仍需固定提交的受控检出。
 
-### 模块初始化顺序
+`--json` 成功时输出单行 v1 回执，进度与失败在 stderr。TypeScript 编排可用 `deploy.verifyBuildReceipt(stdout, { projectDir, projectName })` 核对回执、v5 清单和归档，然后用返回的 `artifactDir` 交付。需要校验来源、平台和角色时按已安装版本指定对应条件。
 
-#### SSR 模式（hooks.server.ts）
+构建器在 context 内的 `images/dependencies/` 准备安装输入和 `.managed.json`。file: 归档、补丁及 workspace 元数据须进入下载上下文，原生缓存区分 OS、架构和 ABI。缓存目录不能是符号链接或 junction，缓存文件不能是链接或多硬链接。只处理本次诊断的缓存路径，保留不变文件的时间戳。Dockerfile 用 `pnpm fetch` 后执行 `pnpm install --offline --frozen-lockfile`，用 `pnpm pm deploy` 避免碰到同名项目脚本。Linux 脚本与 Dockerfile 保留 LF，工具、基础和中间件镜像使用明确版本。默认生成的 CPU 镜像跳过 ONNX CUDA 下载，有 GPU 需求时定制实际目标镜像。
 
-在 `src/lib/server/init.ts` 中按依赖顺序初始化：
+## 下载源与代理
 
-```typescript
-import { core } from '@h-ai/core'
-import { cache, CacheConfigSchema } from '@h-ai/cache'
-import { reldb, ReldbConfigSchema } from '@h-ai/reldb'
-import { iam, IamConfigSchema } from '@h-ai/iam'
-
-// 放入应用已有的启动函数；并发防护和关闭钩子复用当前模板。
-core.init({ configDir: './config' })
-const dbConfig = core.config.validate('db', ReldbConfigSchema)
-if (!dbConfig.success) return dbConfig
-const cacheConfig = core.config.validate('cache', CacheConfigSchema)
-if (!cacheConfig.success) return cacheConfig
-const iamConfig = core.config.validate('iam', IamConfigSchema)
-if (!iamConfig.success) return iamConfig
-const db = await reldb.init(dbConfig.data)
-if (!db.success) return db
-const cached = await cache.init(cacheConfig.data)
-if (!cached.success) {
-  const cleanup = await reldb.close()
-  return cleanup.success ? cached : cleanup
-}
-const identity = await iam.init(iamConfig.data)
-if (!identity.success) {
-  const cacheCleanup = await cache.close()
-  const dbCleanup = await reldb.close()
-  if (!cacheCleanup.success) return cacheCleanup
-  if (!dbCleanup.success) return dbCleanup
-  return identity
-}
-// 应用结束时 await iam.close()、cache.close()、reldb.close()；
-// 检查关闭结果；core 无 close，kit/api-contract/serv 不需要 init。
+```sh
+pnpm build --target image --image-source cn --npm-source cn
+pnpm build --target image --proxy-mode custom --proxy-url http://127.0.0.1:10808
+pnpm build --target image --image-source custom --image-mirrors "docker.io=mirror.example.com/docker.io,ghcr.io=mirror.example.com/ghcr.io" --npm-source custom --npm-registry https://npm.example.com/registry
 ```
 
-#### SPA / 原生 App 模式（已有 api.ts 或 shared 客户端）
+首次交互保存尚未配置的 `hai.json.build.sources.image` / `.npm` 与 `build.proxy`。命令参数优先且不回写，已保存值其次；非交互未配置时官方源与 inherit 代理。image 形如 `{ "type": "custom", "registries": { "docker.io": "mirror.example.com/docker.io", "ghcr.io": "mirror.example.com/ghcr.io" } }`，npm 形如 `{ "type": "custom", "registry": "https://npm.example.com/registry" }`。official/cn 只需 type。cn 使用毫秒镜像的 docker.1ms.run / ghcr.1ms.run 及 registry.npmmirror.com；公共服务有同步延迟和限流，需验证实际版本。打包中间件会复用本地原始镜像，缺失时从所选源拉取并恢复原标签，离线包与部署身份保持一致。
 
-复用当前项目初始化函数、API base 运行时配置和 TokenStorage；以下仅展示浏览器 Cookie 模式。原生端按 `hai-api-client` / `hai-capacitor` 配置安全存储，不用 localStorage 持久化敏感 token。
+代理形如 `{ "mode": "custom", "url": "http://127.0.0.1:10808", "bypass": "localhost,127.0.0.1" }`。inherit 使用进程变量；system 读取 Windows/macOS 静态代理，PAC/自动发现或其他平台用继承/自定义；none 清空本次代理变量，--no-http-proxy 等价 none。自定义地址不含认证，认证代理仅从环境继承。Podman 默认构建网络保留原代理地址，显式 --network pasta 等隔离网络时回环地址替换为 host.containers.internal；Docker 非 host 网络使用 host.docker.internal。须验证真实构建网络，run 结果不能代替；默认不通时显式试 --network pasta 或改用可达代理地址。Docker/远程 Podman 拉取使用引擎侧代理，不能用构建参数代替配置引擎，修改与重启独立安排。
 
-```typescript
-import { apiClient } from '@h-ai/api-client'
+容器 `run` 能访问 npm、而构建中的 Corepack 无法下载时，检查构建网络的 DNS 和代理。代理端口可达时，再核对 `corepack prepare` 是否通过该代理实际下载。受控 Podman 本地验证可用同一 Dockerfile 显式加 `--network host` 对照，保留默认网络的诊断结果。
 
-export async function initApi() {
-  return apiClient.init({
-    baseUrl: configuredApiBase, // 来自当前项目已校验的运行时配置
-    auth: {}, // 浏览器默认 httpOnly cookie；原生 App 传入 Capacitor TokenStorage
-    timeout: 15_000,
-  })
-}
+Dockerfile 在 FROM 前声明 HAI_NODE_IMAGE / 适用的 HAI_NGINX_IMAGE，构建阶段用 HAI_NPM_REGISTRY 设置 COREPACK_NPM_REGISTRY、npm_config_registry、pnpm_config_registry。首个下载步骤验证代理 TCP 可达性。生成的 Dockerfile 仅为 `corepack prepare` 设置 `NODE_USE_ENV_PROXY=1`，让 Corepack 下载 pnpm 或 Yarn 时读取构建代理。代理变量和这个 Node 开关都只在构建阶段使用。显式 tarball/Git URL 和原生包按各自地址下载。SQLite 13 原生二进制随 npm 包交付，使用同一 npm 源。deploy 的 npm 参数须与 --build 一起使用。
 
-export { apiClient }
-```
+## 原生构建
 
-#### 原生 App 追加初始化（src/lib/capacitor.ts）
+从工程根选择 `hai.json.build.app` 或 `build.desktop` 中已配置的工程。Android 调试容器入口是 `pnpm build --target app --platform android --runtime auto --debug`；省略 `--debug` 需发布签名，省略 runtime 使用本机工具链。iOS 需要 macOS/Xcode。App 先设置公开运行配置，再同步打包资源，生产构建拒绝 `CAPACITOR_SERVER_URL`。有已交付的 `hai-capacitor` 时查看其中 Android 容器打包示例。
 
-```typescript
-import { capacitor } from '@h-ai/capacitor'
+已有 Android 工程、本机 JDK 和 Android SDK 时，可以在独立移动端或 Fullstack 的 App 工作区运行 `pnpm cap:build:android:debug`。该脚本调用工程根的 `hai build --target app --platform android --debug`，按宿主系统选择 Gradle wrapper。生成的 APK 保留在 Android 工程中，并复制到工程根的 `.hai/build/app/android/debug/` 下。用打包命令打印的路径取本次制品。
 
-export async function initCapacitor() {
-  const initialized = await capacitor.init()
-  if (!initialized.success) return initialized
-  return capacitor.statusBar.configure({ style: 'dark' })
-}
-```
+Desktop 通过 `pnpm build --target desktop --platform <系统> --arch <架构>` 或生成项目的 `pnpm tauri:build` 入口调用本地 Tauri，准备对应系统的 Rust target、SDK 和打包工具。开发/发布保持生成的 `run-tauri.mjs` 入口。桌面更新按工作区 README 配置清单、公钥及必要签名，在支持的正式包上验安装和重启。
 
-### 配置文件格式
-
-所有模块配置使用 YAML 保存默认值；`HAI_<配置名>_<YAML 路径>` 环境变量
-自动覆盖对应叶子项，且优先级更高：
-
-```yaml
-# config/_core.yml
-name: my-app
-env: development
-logging:
-  level: info
-```
-
-以上字段分别对应 `HAI_CORE_NAME`、`HAI_CORE_ENV`、
-`HAI_CORE_LOGGING_LEVEL`。
-
-## 技能导航
-
-根据任务类型选择正确的技能：
-
-### 模块使用（API 与集成）
-
-先按 [development.md 的需求能力表](../hai-app-create/development.md#将需求映射到现有能力) 匹配需求，再查以下 API 入口；不用通读所有技能。
-
-| 任务                  | 技能             | 触发关键词                                        |
-| --------------------- | ---------------- | ------------------------------------------------- |
-| 配置/日志/i18n/HaiResult | `hai-core`       | core.init, core.logger, core.config, HaiResult       |
-| 数据库操作            | `hai-reldb`      | reldb.init, SQL, CRUD, 事务, 分页, DDL               |
-| 缓存操作              | `hai-cache`      | cache.init, cache.kv.get/set, TTL, Redis             |
-| 文件存储              | `hai-storage`    | storage.init, 上传, 下载, S3, 本地存储            |
-| 加密/签名/哈希        | `hai-crypto`     | crypto.init, SM2, SM3, SM4, 加密, 签名            |
-| 身份认证/授权         | `hai-iam`        | iam.init, 登录, 注册, RBAC, Token, Bearer         |
-| AI/LLM/MCP            | `hai-ai`         | ai.init, LLM, MCP, Agent, 工具调用                |
-| 公共 API 契约         | `hai-api-contract` | apiContract.create, contract, schema, oRPC, HaiResult |
-| API Service 运行时    | `hai-serv`       | serv.createApp, Hono, procedures, OpenAPI, docs, route guard |
-| SvelteKit 集成        | `hai-kit`        | kit.createHandle, guard, middleware, validate, response |
-| UI 组件               | `hai-ui`         | 表单, 按钮, 表格, Modal, Toast, 移动端组件        |
-| typed API 客户端      | `hai-api-client` | apiClient.init, typed client, Bearer, 401 refresh, custom fetch |
-| 原生 App 能力         | `hai-capacitor`  | capacitor, 相机, 推送, 状态栏, 设备信息           |
-| 支付                  | `hai-payment`    | payment, 微信支付, 支付宝, Stripe, 订单           |
-
-### 开发流程
-
-| 任务                   | 技能             | 触发关键词                             |
-| ---------------------- | ---------------- | -------------------------------------- |
-| 新增/修改/修复应用功能 | `hai-app-create` | 页面, 组件, API, 模型, 功能修复 |
-| 代码审查与规范化       | `hai-app-review` | 审查, review, 规范, 优化               |
-| 编写/补充测试          | `hai-app-tests`  | 测试, test, 单测, 覆盖率, TDD, E2E     |
-| CI/CD 与质量门禁       | `hai-ci`         | CI, CD, GitHub Actions, workflow, secret scan |
-| PR / Issue 交付审查    | `hai-pr-review`  | PR, pull request, issue, CODEOWNERS, 自动 Review, AI Review |
-| hai-framework 升级与同步 | `hai-framework-sync` | 升级框架, 最新版本, 版本差异, skills 同步, npm/local 漂移 |
-
-## 行为开发工作流
-
-新增/改变行为时：先写有意义的目标用例 → 确认因目标行为缺失失败 → 实现 → 通过 → 审查。纯文案、格式和文档变化按影响验证，不机械新增单元与 E2E 测试。
-
-### 完整流程
-
-```
-需求分析 → 设计测试用例 → 编写测试（Red）→ 运行测试确认失败
-    → 编写实现（Green）→ 运行测试确认通过
-    → 重构优化（Refactor）→ 运行质量门禁
-```
-
-### 按阶段使用的技能
-
-| 阶段                | 主要技能         | 说明                                       |
-| ------------------- | ---------------- | ------------------------------------------ |
-| 需求分析 + 测试设计 | `hai-app-tests`  | 拆分测试点，确定单元测试与 E2E 测试        |
-| Red：编写测试       | `hai-app-tests`  | 编写 Vitest 单元测试 + Playwright E2E 测试 |
-| Green：编写实现     | `hai-app-create` | 按照创建规范编写服务/路由/组件             |
-| Refactor：重构审查  | `hai-app-review` | 代码规范审查、分层检查、日志/i18n 合规     |
-
-### 快速指令
-
-```bash
-# Red：运行测试确认新增目标用例因预期行为缺失而失败（既有回归保持通过）
-pnpm --filter <app-name> test
-pnpm --filter <app-name> test:e2e
-
-# Green：运行测试确认全部通过
-pnpm --filter <app-name> test
-pnpm --filter <app-name> test:e2e
-
-# Refactor：按下方分轮验证流程收集适用门禁
-pnpm typecheck
-pnpm lint
-pnpm build # 构建/配置/模板/跨包契约变更
-pnpm test
-```
-
-以上命令按 [分轮验证与集中修复](../hai-app-tests/validation.md) 调度，不在普通失败时立即修改并从头重跑。
-
-## 统一编码规范
-
-### 强制规则
-
-- **禁止 `any`**：不确定类型用 `unknown`，在边界处做类型缩窄
-- **禁止 `console.log`**：使用 `core.logger`（trace/debug/info/warn/error/fatal）
-- **禁止硬编码密钥**：使用服务端配置/环境变量；新增变量在 `.env.example` 中写入占位符，PUBLIC/VITE 变量不得包含密钥
-- **禁止无说明的 `as unknown as T`**：必要第三方断言写明依据；代码注释中文、日志英文并脱敏
-- **禁止硬编码用户文案**：所有用户可见文本必须使用 i18n key
-- **禁止修改 `src/lib/paraglide`** 生成文件
-
-### HaiResult 模式
-
-返回 `HaiResult<T>` 的领域操作按以下模式处理；工具、工厂和流式 API 以签名为准：
-
-```typescript
-const result = await reldb.sql.query('SELECT * FROM users')
-if (!result.success) {
-  // result.error: { code, message, details? }
-  core.logger.error('Query failed', { error: result.error })
-  return kit.response.internalError()
-}
-// result.data 可安全使用
-return kit.response.ok(result.data)
-```
-
-### 质量门禁
-
-按当前项目已定义的 scripts 和变更影响选择检查，执行 [分轮验证与集中修复](../hai-app-tests/validation.md)：普通失败先记录，独立检查继续，汇总后集中修复。PowerShell 使用 `pnpm.cmd`：
-
-```bash
-pnpm typecheck    # TypeScript 类型检查
-pnpm lint         # ESLint 检查
-pnpm build        # 构建/配置/模板/跨包契约变更
-pnpm test         # Vitest 单元测试
-```
-
-## 标准工作流
-
-### 变更前：需求分析 + 测试设计
-
-1. 按 development.md 匹配适用框架能力、已有 feature/配置和实际版本，说明必要自定义缺口
-2. 列出将修改的文件路径
-3. 确认哪些类型/接口会变
-4. 搜索确认引用关系（避免遗漏）
-5. 按行为风险设计测试与安全验收场景
-
-### 变更中：TDD 三步走
-
-1. **Red**：为新增/改变行为编写适用的单元/集成/E2E 测试，确认目标用例失败、既有回归通过
-2. **Green**：按技能指引完成功能实现，逐步让测试通过
-3. **Refactor**：审查代码规范、重构优化
-
-### 变更后：验证
-
-1. 按影响范围调度一轮 typecheck/lint/build/test；UI/路由/端到端改动加相应 E2E，从 package.json 确认入口
-2. 记录全部可执行结果与日志；真实前置失败只阻塞依赖项，普通失败不边测边改
-3. 归并问题并集中修复，再验证失败、阻塞及受影响项；最终必需门禁对最终代码有效通过
-4. 搜索确认所有引用点已更新，报告未验证边界与结果来源
-
-涉及原生交付时按当前项目 Tauri/Gradle/Xcode 等实际入口打包，在目标 OS/设备验证安装启动、会话、安全 TokenStorage、API 域名及覆盖升级。Web 构建/E2E 不代替原生验收；记录平台/工具链与结果，缺平台写未验证。
+原生名称复用 `_core.yml.name` 与 `HAI_CORE_NAME`；Fullstack 从工程根环境和服务端 YAML 解析。正式打包默认 prod，Tauri 开发默认 dev，环境可显式选择。缺省名称采用 Core 默认配置。版本和构建身份见本次目标清单，Capacitor/Tauri 中间目录由其工具链管理。成品归档到 `.hai/build/app/` 或 `.hai/build/desktop/`，区分平台、架构及构建类型。用实际归档验证签名、安装、启动和 API 请求。

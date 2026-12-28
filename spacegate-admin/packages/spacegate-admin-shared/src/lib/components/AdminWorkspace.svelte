@@ -90,12 +90,12 @@
       <div class='flex min-h-0 flex-1 flex-col overflow-y-auto'>
         {#if !store.info || !store.authConfig}
           <section class='mx-auto mt-20 max-w-md space-y-4 p-6'>
-            <Alert variant='error'>{store.error || m.home_error()}</Alert>
+            <Alert variant='info' class='border-error/40 bg-error/10 text-error'>{store.error || m.home_error()}</Alert>
             <Button variant='primary' onclick={() => void store.initialize(managementApiOptions, onLocaleChange)}>{m.home_refresh()}</Button>
           </section>
         {:else}
           <div data-testid='login-form' class='flex min-h-0 flex-1 flex-col'>
-            {#if store.authConfig && store.error}<Alert variant='error' class='mx-auto mt-4 max-w-lg'>{store.error}</Alert>{/if}
+            {#if store.authConfig && store.error}<Alert variant='info' class='mx-auto mt-4 max-w-lg border-error/40 bg-error/10 text-error'>{store.error}</Alert>{/if}
             <div class='flex min-h-0 flex-1 flex-col [&>div]:min-h-0 [&>div]:flex-1'>
               <AuthPanel config={authConfig} actions={managementAuthActions} {resetToken} initialMode={resetToken ? 'reset' : 'login'} error={store.authConfig ? '' : store.error} onretry={() => void store.initialize(managementApiOptions, onLocaleChange)} onauthenticated={authenticated} />
             </div>
@@ -109,7 +109,7 @@
       <div class='flex min-h-0 flex-1 flex-col gap-5'>
         {#if store.editorFeedbackScopes.length === 0}
           <VersionConflictBanner {store} />
-          {#if store.error}<Alert variant='error' data-testid='error'>{store.error}</Alert>{/if}
+          {#if store.error}<Alert variant='info' class='border-error/40 bg-error/10 text-error' data-testid='error'>{store.error}</Alert>{/if}
           {#if store.notice}<Alert variant='success' data-testid='notice'>{store.notice}</Alert>{/if}
         {/if}
         {#await pageComponent}

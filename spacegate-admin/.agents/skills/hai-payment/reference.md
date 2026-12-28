@@ -6,14 +6,15 @@
 
 ## 运行环境
 
-> **服务端 + 浏览器分工模块。** `payment.createOrder` / `payment.handleNotify` / `payment.refund` 等操作在 Node.js 端执行。浏览器端使用 `invokePayment()`（从 `@h-ai/payment/client` 导入）调起支付。
+> **服务端 + 浏览器分工模块。** `payment.createOrder` / `payment.handleNotify` / `payment.refund` 等操作在 Node.js 端执行。浏览器端使用 `payment.client.invoke()`（从 `@h-ai/payment/client` 导入）调起支付。
 
 ## 依赖
 
-| 模块          | 用途                                | 是否必需           | 初始化要求                               |
-| ------------- | ----------------------------------- | ------------------ | ---------------------------------------- |
-| `@h-ai/audit` | 审计日志（支付操作自动审计）        | 可选               | 已初始化时自动写入审计日志               |
-| `@h-ai/reldb` | Stripe 渠道映射、操作预留与幂等结果 | 启用 Stripe 时必需 | 先初始化共享 DB；payment 关闭后再关闭 DB |
+| 依赖 | 用途 | 何时需要 | 接入顺序 |
+| --- | --- | --- | --- |
+| `@h-ai/core` | 日志、结果与错误类型 | 随 Payment 安装 | 使用 Payment 提供的业务入口 |
+| `@h-ai/reldb` | 保存 Stripe 渠道映射和幂等结果 | 随 Payment 安装，启用 Stripe 时必须连接数据库 | 先执行 `reldb.init()` 并检查结果，再执行 `payment.init()`。生产环境使用共享数据库 |
+| `@h-ai/audit` | 记录成功的下单、通知、退款和关单操作 | 随 Payment 安装，需要持久化支付审计时启用 | 先执行 `reldb.init()` 和 `audit.init()`，再处理支付业务 |
 
 ## 适用场景
 
@@ -26,6 +27,8 @@
 
 ## 使用步骤
 
+并发调用 `close()` 会使尚未完成的 `init()` 失效，迟到初始化不会重新打开模块；等待该次初始化返回后可再次初始化。
+
 ### 1. 配置
 
 ```yaml
@@ -33,17 +36,17 @@
 wechat:
   appId: ''
   mchId: ''
-  apiV3Key: ''
+  apiV3Key: '' # 32 位 ASCII 字母或数字，用于解密通知
   privateKey: ''
   serialNo: ''
-  platformKeys: # 必填，按通知 Wechatpay-Serial 精确选择受信平台证书/公钥
+  platformKeys: # 必填，按同步响应及通知的 Wechatpay-Serial 选取受信证书或公钥
     PUB_KEY_ID_123: '' # 平台公钥 PEM；证书使用其真实序列号作为 key
 
 alipay:
   appId: ''
   sellerId: '' # 必填，验签后核对 seller_id
   privateKey: ''
-  alipayPublicKey: ''
+  alipayPublicKey: '' # 用于同步响应与通知验签
   returnUrl: 'https://app.example/payment/return' # 必填 HTTPS，不能作为付款证明
   signType: RSA2 # 可选，默认 RSA2
   sandbox: false # 可选，默认 false
@@ -70,11 +73,12 @@ Stripe 的 secretKey 必须为 sk/rk 的 test/live 服务端密钥；受限密�
 ```typescript
 import { payment } from '@h-ai/payment'
 
+// 用下面的示例商户号及密钥配置初始化微信与支付宝。成功 data 为 undefined，配置或认证材料不合法时返回错误。
 const initResult = await payment.init({
   wechat: {
     appId: 'wx1234567890',
     mchId: '1600000000',
-    apiV3Key: 'your-api-key-v3',
+    apiV3Key: process.env.HAI_PAYMENT_WECHAT_APIV3KEY ?? '',
     privateKey: '<private key from secret store>',
     serialNo: 'CERT_SERIAL_NO',
     platformKeys: { PUB_KEY_ID_123: '-----BEGIN PUBLIC KEY-----...' },
@@ -95,6 +99,7 @@ if (!initResult.success) {
 ### 3. 创建订单
 
 ```typescript
+// 用订单编号、分单位金额、用户 openid 和通知地址创建微信 JSAPI 订单。成功 data 是传给前端的 PaymentOrder。
 const result = await payment.createOrder('wechat', {
   orderNo: 'ORDER_20250101_001',
   amount: 9900, // 单位：分
@@ -110,13 +115,16 @@ if (result.success) {
   // clientParams 包含调起支付所需参数
 }
 
-// amount / totalAmount 必须是正整数（单位：分）
+// amount 和 totalAmount 使用币种最小单位的正整数，例如 CNY 使用分。
 ```
+
+Stripe 的 ISK、UGX 使用整单位，例如 10,000 ISK 传 amount: 10000。模块将请求金额转换为 Stripe 的两位小数编码，查询和通知使用业务金额。
 
 ### 4. 处理支付回调
 
 ```typescript
 // API 路由：POST /payment/notify/:provider
+// 使用支付回调的原始请求正文和请求头验签。成功 data 包含订单事件，验签失败时读取 error。
 const result = await payment.handleNotify('wechat', {
   body: await request.text(),
   headers: Object.fromEntries(request.headers),
@@ -129,11 +137,13 @@ if (result.success) {
 }
 ```
 
-Stripe 只消费 payment-mode Checkout Session 的 `completed`、`async_payment_succeeded`、`async_payment_failed`、`expired` 事件，其它事件或缺失订单号/金额/币种返回 `NOTIFY_PARSE_FAILED`。结果的 `eventId` 用于持久去重，`currency` 为大写，`transactionId` 为 Session ID。只有 paid 结果返回 `paidAt`，取成功事件的 created 时间；Provider 不维护业务订单或进程内去重集合。
+Stripe 只消费 payment-mode Checkout Session 的 `completed`、`async_payment_succeeded`、`async_payment_failed`、`expired` 事件，其它事件或缺失订单号/金额/币种返回 `NOTIFY_PARSE_FAILED`。结果的 `eventId` 用于持久去重，`currency` 为大写，`transactionId` 为已和持久记录核对的 Session ID。核对以账户和 test/live 模式隔离，共享库映射缺失或尚未确认时返回失败，回调路由应返回非 2xx 让 Stripe 重试。只有 paid 结果返回 `paidAt`，取成功事件的 created 时间；Provider 不维护业务订单或进程内去重集合。
 
-所有 Provider（含自定义实现）都必须返回 eventId/currency：微信 id、支付宝 notify_id、Stripe event.id；支付宝 currency 固定 CNY。微信只处理 TRANSACTION.SUCCESS/transaction，验签后继续校验 appid/mchid，按 Wechatpay-Serial 精确选择 platformKeys 项，检查证书序列号及有效期、严格整数签名时钟与当前节点相差不超过 300 秒。轮换期间所有节点同时保存新旧项；未知 serial 不能自动下载并信任。支付宝核对 app_id/seller_id/配置签名算法，拒绝重复表单字段，按北京时间严格解析真实日期；notify_id 跨日重试不变，不能对原始通知时间套五分钟有效期。支付宝请求使用 Asia/Shanghai 和 POST form body，不能把签名/订单内容放 URL。Stripe 按密钥校验 test/live，支持轮换期多个 v1 签名，只支持当前账户，拒绝 Connect/组织 context 事件。
+所有 Provider（含自定义实现）都必须返回 eventId/currency：微信 id、支付宝 notify_id、Stripe event.id；支付宝 currency 固定 CNY。微信只处理 TRANSACTION.SUCCESS/transaction，验签后继续校验 appid/mchid，按 Wechatpay-Serial 精确选择 platformKeys 项，检查证书序列号及有效期、严格整数签名时钟与当前节点相差不超过 300 秒。同步响应也按原始正文和响应头验签。轮换期间所有节点同时保存受信的新旧项。仅配置一个以 `PUB_KEY_ID_` 开头的标识时才主动用该标识请求响应签名，其他情况下默认签名密钥也应在受信配置中。支付宝核对 app_id/seller_id/配置签名算法，拒绝重复表单字段，按北京时间严格解析真实日期；notify_id 跨日重试不变，不能对原始通知时间套五分钟有效期。支付宝请求使用 Asia/Shanghai 和 POST form body，不能把签名/订单内容放 URL。Stripe 按密钥校验 test/live，支持轮换期多个 v1 签名，只支持当前账户，拒绝 Connect/组织 context 事件。
 
 接入应用应把“业务订单 pending→paid 的条件更新 + 唯一 eventId 记录 + 唯一履约 outbox”放进共享数据库同一个事务；所有 HaiResult 失败必须抛错使 reldb.tx.wrap 回滚，数据库提交后才应答渠道成功。条件须核对已存渠道、金额、币种和交易号，重复已支付通知或晚到 pending 不重复履约，已退款状态也不能倒退。订单号不得删除后复用，切换商户不能复用旧业务订单命名空间。外部发货等由 outbox 消费者携带稳定 outbox ID 幂等调用，不能在数据库事务中直接调用后宣称跨系统只执行一次。
+
+支付宝用原始表单的 POST 路由，验签后交给业务事务。事务提交或识别出已处理通知时返回 HTTP 200 和纯文本 `success`，验签或业务处理失败时用非 2xx 触发渠道重试。把支付宝通知的单个操作节点 `apiContract.payment.notifications.alipay` 传给 `apiContract.pathOf`，取得 `/payment/notifications/alipay`。拼上应用 API 前缀后，在 `serv.createApp` 中把中间件挂到该路径。中间件读取一次原始 `c.req.raw.text()` 后调用 `payment.handleNotify('alipay', { body, headers })`。启用了传输加密时，把完整通知路径加入 `transport.excludePaths`，以便接收平台的原始表单并返回纯文本回执。
 
 ### 5. 查询订单
 
@@ -141,21 +151,25 @@ Stripe 创建操作将 orderNo 与 Session ID 持久绑定，查单/退款通过
 
 Stripe closeOrder 会通过可信映射读取 Session，只有 open/unpaid 才调用 expire；已 expired 幂等成功，complete/paid 失败。并发关闭或响应丢失后必须重读确认 expired，不能把“已发送请求”当关闭成功。successUrl/cancelUrl 的页面跳转不代表已付款或已经关单，业务仍以可信状态为准。
 
+再次提交原 Stripe 订单时，只有原 Session 仍可付款才返回 Checkout 链接，已过期或完成返回 `CREATE_ORDER_FAILED`。微信关单成功要求 204 空正文通过渠道签名校验。微信查单返回 `refund_started` 时，应按退款号核对单笔退款。非付款状态下渠道可能省略金额，`data.amount` 可缺省。
+
 响应丢失或落库失败会保留未知记录，只能在数据库时钟的 23 小时安全窗口内沿用同一键重试；窗口之外先核对渠道结果并修复记录，不删除后重发。成功结果长期保留，不按缓存 TTL 清理。Stripe 仅保存渠道操作结果，宿主业务订单、回调去重与履约事务仍需自己实现。
 
 ```typescript
+// 查询微信渠道的指定商户订单，成功 data 包含渠道报告的当前状态。
 const result = await payment.queryOrder('wechat', 'ORDER_20250101_001')
 
 if (result.success) {
-  // result.data.status: 'pending' | 'paid' | 'closed' | 'refunded' | 'failed'
+  // result.data.status: 'pending' | 'paid' | 'closed' | 'refund_started' | 'refunded' | 'failed'
 }
 ```
 
 ### 6. 退款
 
-支付宝查单/退款/关单会验证方法对应的 envelope、字符串 code=10000、关键字段和订单号；HTTP 200 业务错误返回对应操作的 HaiResult 失败。错误 cause 不含原始响应或 msg/sub_msg。退款 `success: true` 表示请求受理，仍须检查 data.status：fund_change=Y 才为 success，N/缺失为 processing，需自行通过渠道退款查询确认（本模块没有退款查询 API）。refund_fee 是累计退款额，refundId 是原交易号，以 refundNo 区分本次退款且重试保持参数不变。关单先检查 result.success 再更新业务订单。
+支付宝查单、退款和关单会验证对应方法的原始响应签名、字符串 code=10000、关键字段和订单号。HTTP 200 业务错误返回对应操作的 HaiResult 失败。错误 cause 不含原始响应或 msg/sub_msg。退款 `success: true` 表示请求受理，仍须检查 data.status：fund_change=Y 才为 success，N/缺失为 processing，需自行通过渠道退款查询确认（本模块没有退款查询 API）。refund_fee 是累计退款额，refundId 是原交易号，以 refundNo 区分本次退款且重试保持参数不变。关单先检查 result.success 再更新业务订单。微信的退款单状态 CLOSED 或 ABNORMAL 返回 failed，PROCESSING 返回 processing。Stripe 返回首次退款受理状态，保存 refundId 供后续向渠道查询最终结果。
 
 ```typescript
+// 用独立退款编号提交全额 9900 分退款及原订单总额。成功 data 含渠道退款结果，可继续核对状态。
 const result = await payment.refund('wechat', {
   orderNo: 'ORDER_20250101_001',
   refundNo: 'REFUND_20250101_001',
@@ -167,13 +181,16 @@ const result = await payment.refund('wechat', {
 
 ### 7. 客户端调起支付（浏览器）
 
+`orderResult` 来自当前应用发起支付订单的 API，类型为 `HaiResult<PaymentOrder>`。
+
 ```typescript
-import { invokePayment } from '@h-ai/payment/client'
+import { payment } from '@h-ai/payment/client'
 
 // 前端拿到服务端返回的 PaymentOrder 后调起支付
 if (!orderResult.success)
   throw new Error(orderResult.error.message)
-const payResult = await invokePayment(orderResult.data)
+// 把服务端返回的 PaymentOrder 交给浏览器。成功 data.invoked 表示是否拉起，最终支付状态由服务端确认。
+const payResult = await payment.client.invoke(orderResult.data)
 if (!payResult.success)
   throw new Error(payResult.error.message)
 if (!payResult.data.invoked)
@@ -198,7 +215,7 @@ if (!payResult.data.invoked)
 
 | API                      | 用途     | 返回值                           |
 | ------------------------ | -------- | -------------------------------- |
-| `invokePayment(options)` | 调起支付 | `HaiResult<InvokePaymentResult>` |
+| `payment.client.invoke(options)` | 调起支付 | `HaiResult<InvokePaymentResult>` |
 
 ## 错误码 — `HaiPaymentError`
 
@@ -227,7 +244,7 @@ if (!payResult.data.invoked)
 - **alipay** — 支付宝开放平台
 - **stripe** — Stripe Checkout Session 模式
 
-自定义 Provider 通过 `payment.registerProvider(provider)` 注册。
+自定义 Provider 通过 `payment.registerProvider(provider)` 注册。自定义渠道抛错会返回对应操作的失败码。下单或退款结果不明时用原业务号查账，避免重复提交。配置预检失败时原渠道仍有效，修改 `payment.config` 快照不会更新渠道。
 
 ### HTTP API 契约
 
@@ -238,35 +255,69 @@ import { apiContract } from '@h-ai/api-contract'
 // apiContract.payment.orders.get           — GET  /payment/orders/{orderNo}
 // apiContract.payment.orders.refund        — POST /payment/orders/{orderNo}/refunds
 // apiContract.payment.notifications.wechat — POST /payment/notifications/wechat
+// apiContract.payment.notifications.alipay — POST /payment/notifications/alipay，纯文本回执
 ```
 
 ## 常见模式
 
 ### 服务端路由（SvelteKit）
 
+应用实现 `readOrder`：从共享数据库读取订单，返回持久化的金额、币种、所有者与支付状态。通知地址取服务端配置；在宿主权限配置中登记并授予 `payment:create`。以下工厂在路由模块中注入这两个可信依赖，`kit.handler` 仅提供错误边界，认证和资源授权仍在示例中显式执行。
+
 ```typescript
+import type { HaiResult } from '@h-ai/core'
 import { kit } from '@h-ai/kit'
-// src/routes/api/v1/payment/create/+server.ts
 import { payment } from '@h-ai/payment'
+import { z } from 'zod'
 
-export const POST = kit.handler(async ({ request, locals }) => {
-  const body = await request.json()
-  const result = await payment.createOrder(body.provider, {
-    orderNo: body.orderNo,
-    amount: body.amount,
-    description: body.description,
-    tradeType: body.tradeType,
-    userId: body.userId,
-    notifyUrl: body.notifyUrl,
+interface PayableOrder {
+  orderNo: string
+  ownerId: string
+  amount: number
+  currency: string
+  description: string
+  status: 'pending' | 'paid' | 'closed'
+}
+
+export function createPaymentHandler(
+  readOrder: (id: string) => Promise<HaiResult<PayableOrder | null>>,
+  notifyUrl: string,
+) {
+  // 把应用的创建支付回调包装成 HTTP 请求处理器，接收请求和已解析的会话。
+  return kit.handler(async ({ request, locals }) => {
+    const session = locals.session
+    // 会话为空时无参生成 HTTP 401 响应。
+    if (!session) return kit.response.unauthorized()
+    const { userId, roles, permissions } = session
+    // 将守卫需要的身份和权限字段从已验证会话传入，缺少 payment:create 时抛出 403 Response。
+    kit.guard.require({ userId, roles, permissions }, 'payment:create')
+    // 从 request 解析 JSON 并校验只含非空 orderId。成功返回解析后的对象，无效请求交给 kit.handler。
+    const input = await kit.validate.body(request, z.object({ orderId: z.string().min(1) }).strict())
+    // 按客户端的 orderId 查询数据库。成功 data 是 PayableOrder 或 null，读库失败转成错误响应。
+    const order = await readOrder(input.orderId)
+    // 用读取失败结果生成对应 HTTP 失败响应。
+    if (!order.success) return kit.response.fromError(order.error)
+    if (!order.data || order.data.ownerId !== userId || order.data.status !== 'pending')
+      // 订单不存在、不属于当前用户或不待支付时，无参返回 HTTP 403。
+      return kit.response.forbidden()
+    // 用数据库中的金额、币种和订单号请求 Stripe H5 支付。成功 data 含前端支付参数。
+    const result = await payment.createOrder('stripe', {
+      orderNo: order.data.orderNo,
+      amount: order.data.amount,
+      currency: order.data.currency,
+      description: order.data.description,
+      tradeType: 'h5',
+      notifyUrl,
+    })
+    // 将渠道错误与当前请求 ID 转成客户端可读的 HTTP 错误响应。
+    if (!result.success) return kit.response.fromError(result.error, locals.requestId)
+    // 以关联的请求 ID 将 PaymentOrder 包装为 HTTP 200 成功响应。
+    return kit.response.ok(result.data, locals.requestId)
   })
-
-  if (!result.success) {
-    return kit.response.internalError(result.error.message)
-  }
-
-  return kit.response.ok(result.data, locals.requestId)
-})
+}
 ```
+
+在 `+server.ts` 中将可信业务读取函数和通知地址传给工厂，再导出返回值为 `POST`。
 
 ### 完整支付流程
 
@@ -274,7 +325,7 @@ export const POST = kit.handler(async ({ request, locals }) => {
 1. 客户端 → 服务端：创建订单（api.payment.orders.create({...})）
 2. 服务端 → 支付平台：调用 Provider 创建预支付
 3. 服务端 → 客户端：返回 providerData（含调起参数）
-4. 客户端：invokePayment(providerData) 调起支付
+4. 客户端：payment.client.invoke(providerData) 调起支付
 5. 支付平台 → 服务端：异步回调通知
 6. 服务端：handleNotify() 验签解析，业务层持久核对并幂等更新订单状态
 7. 客户端：轮询或回调查询订单状态
@@ -282,7 +333,7 @@ export const POST = kit.handler(async ({ request, locals }) => {
 
 ## 审计日志
 
-关键支付操作（创建订单、回调、退款、关闭订单）成功后自动写入审计日志（依赖 `@h-ai/audit`），无需额外配置。`queryOrder` 为只读操作，不写审计日志。
+关键支付操作（创建订单、回调、退款、关闭订单）成功后会尝试写入审计日志。应用需要持久化支付审计时，应在处理支付业务前初始化 Audit。写入失败会记录警告日志，支付结果仍交由调用方处理。`queryOrder` 为只读操作。
 
 内置 Provider 的 HTTP 请求默认带 15 秒超时；Stripe 可通过 `webhookToleranceSeconds` 调整 webhook 时间戳容忍窗口。
 

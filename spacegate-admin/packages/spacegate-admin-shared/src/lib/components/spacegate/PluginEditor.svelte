@@ -400,7 +400,7 @@
     {#if isWasmDefinition}
       <Tabs items={wasmTabs} active={wasmTab} onchange={(key) => { wasmTab = key }} />
     {:else if !embedded}
-      <Alert variant="default" class="border-primary/15 bg-primary/5 text-base-content">{m.plugin_native_intro()}</Alert>
+      <Alert variant="info" class="border-primary/15 bg-primary/5 text-base-content">{m.plugin_native_intro()}</Alert>
       <p class="font-mono text-sm text-base-content/65">{code}</p>
     {/if}
     <div hidden={isWasmDefinition && wasmTab !== 'definition'}>

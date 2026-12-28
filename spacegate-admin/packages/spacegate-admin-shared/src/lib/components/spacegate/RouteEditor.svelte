@@ -740,7 +740,7 @@
     <div class="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1" inert={savingDraft}>
       {#if relocatingBindings}<Alert variant="info">{m.wasm_copy_hint()}</Alert>{/if}
 
-      <Alert variant="default" class="border-primary/15 bg-gradient-to-r from-primary/15 via-primary/5 to-base-100 text-base-content shadow-none" data-testid="route-reload-hint">{m.route_reload_hint()}</Alert>
+      <Alert variant="info" class="border-primary/15 bg-gradient-to-r from-primary/15 via-primary/5 to-base-100 text-base-content shadow-none" data-testid="route-reload-hint">{m.route_reload_hint()}</Alert>
 
       {#if !mcp}
         <div class="flex flex-wrap items-center gap-2 rounded-xl bg-base-200/50 px-3 py-2">
@@ -1028,7 +1028,7 @@
     {#if backendDiscoveryLoading}
       <p role="status">{m.route_backend_discovery_loading()}</p>
     {:else if backendDiscoveryError}
-      <Alert variant="warning" data-testid="route-backend-discovery-error">
+      <Alert variant="info" class="border-warning/40 bg-warning/10 text-base-content" data-testid="route-backend-discovery-error">
         <div class="space-y-2">
           <p>{backendDiscoveryError}</p>
           <Button size="xs" variant="outline" onclick={() => backendDiscoveryTarget && void openBackendDiscovery(backendDiscoveryTarget.ruleIndex, backendDiscoveryTarget.backendIndex)}>{m.route_backend_discovery_retry()}</Button>

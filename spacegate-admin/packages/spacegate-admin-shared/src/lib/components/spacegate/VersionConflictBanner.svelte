@@ -10,7 +10,7 @@
 </script>
 
 {#if store.conflict}
-  <Alert variant="warning" title={m.version_conflict_title()} data-testid="version-conflict">
+  <Alert variant="info" class="border-warning/40 bg-warning/10 text-base-content" title={m.version_conflict_title()} data-testid="version-conflict">
     <div class="space-y-3">
       <p class="text-sm leading-6">{m.version_conflict({ version: String(store.conflictServerVersion ?? '?') })}</p>
       <p class="text-xs text-base-content/60">{m.version_conflict_hint()}</p>

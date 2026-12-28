@@ -1,5 +1,6 @@
+import type { TransportKeyStore } from '@h-ai/crypto'
 import { HaiApiClientError } from '@h-ai/api-client'
-import { authenticateTransportRequest, createInMemoryKeyStore, crypto, TRANSPORT_PROTOCOL } from '@h-ai/crypto'
+import { crypto } from '@h-ai/crypto'
 import { spacegateAdminContract } from 'spacegate-admin-contract'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { callPluginApi, closeManagementApi, createPluginApiClient, initializeManagementApi, managementApi, resolveAvatarUrl } from '../src/lib/api/api-client.js'
@@ -25,12 +26,40 @@ function createGate() {
   return { promise, release }
 }
 
+/** 测试用内存传输密钥存储，替代 1.0.0-rc.1 移除的 createInMemoryKeyStore 顶层导出。 */
+function createTestKeyStore(): TransportKeyStore {
+  const keys = new Map<string, string>()
+  const used = new Set<string>()
+  let seq = 0
+  return {
+    stateScope: 'local',
+    async register(publicKey) {
+      const id = `test-client-${++seq}`
+      keys.set(id, publicKey)
+      return id
+    },
+    async get(clientId) {
+      return keys.get(clientId)
+    },
+    async claimRequest(clientId, requestId) {
+      const key = `${clientId}:${requestId}`
+      if (used.has(key))
+        return false
+      used.add(key)
+      return true
+    },
+    async delete(clientId) {
+      keys.delete(clientId)
+    },
+  }
+}
+
 /** 使用真实 crypto 公共入口模拟对端，覆盖握手及双向加解密。 */
 function createServerFetch() {
   const key = crypto.asymmetric.generateKeyPair()
   if (!key.success)
     throw new Error(key.error.message)
-  const keyStore = createInMemoryKeyStore()
+  const keyStore = createTestKeyStore()
   const created = crypto.transport.createServer({ serverKeyRing: { activeKeyId: 'test-v1', keys: { 'test-v1': key.data } }, keyStore })
   if (!created.success)
     throw new Error(created.error.message)
@@ -50,19 +79,24 @@ function createServerFetch() {
       const body = await request.json() as { clientPublicKey: string }
       const clientId = await server.registerClientKey(body.clientPublicKey)
       clientIds.push(clientId)
-      return Response.json({ serverKeyId: server.getServerKeyId(), serverPublicKey: server.getServerPublicKey(), clientId })
+      return Response.json({
+        serverKeyId: server.getServerKeyId(),
+        serverPublicKey: server.getServerPublicKey(),
+        clientId,
+        maxPlaintextBytes: server.bodyLimits.plaintextBytes,
+      })
     }
-    const clientId = request.headers.get(TRANSPORT_PROTOCOL.CLIENT_ID_HEADER)
+    const clientId = request.headers.get(crypto.transport.protocol.CLIENT_ID_HEADER)
     if (!clientId)
       return Response.json({ error: 'Missing X-Client-Id' }, { status: 400 })
-    const verified = await authenticateTransportRequest(server, request)
+    const verified = await crypto.transport.authenticateRequest(server, request)
     if (!verified.success)
       return Response.json({ error: 'Failed to decrypt request' }, { status: 400 })
     let data: unknown = runtimeInfo
     let status = 200
     let bodyPayload: unknown
     if (url.pathname.endsWith('/app/echo')) {
-      expect(request.headers.get(TRANSPORT_PROTOCOL.ENCRYPTED_HEADER)).toBe(TRANSPORT_PROTOCOL.ENCRYPTED_HEADER_VALUE)
+      expect(request.headers.get(crypto.transport.protocol.ENCRYPTED_HEADER)).toBe(crypto.transport.protocol.ENCRYPTED_HEADER_VALUE)
       businessEchoCalls++
       if (nextEchoEncrypted400) {
         nextEchoEncrypted400 = false
@@ -78,7 +112,7 @@ function createServerFetch() {
     const response = await server.encryptResponse(verified.data.context, JSON.stringify(bodyPayload ?? { success: true, data }), status)
     if (!response.success)
       throw new Error(response.error.message)
-    return Response.json(response.data, { status, headers: { [TRANSPORT_PROTOCOL.ENCRYPTED_HEADER]: TRANSPORT_PROTOCOL.ENCRYPTED_HEADER_VALUE } })
+    return Response.json(response.data, { status, headers: { [crypto.transport.protocol.ENCRYPTED_HEADER]: crypto.transport.protocol.ENCRYPTED_HEADER_VALUE } })
   }
   return {
     fetchFn,
