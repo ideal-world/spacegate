@@ -1,5 +1,6 @@
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpStream, ToSocketAddrs};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -13,6 +14,7 @@ use spacegate_plugin_abi::{
 struct RedisGuardConfig {
     marker: Option<String>,
     cache_url: Option<String>,
+    context_drop_log: Option<PathBuf>,
     #[serde(default)]
     on_redis_error: ErrorBehavior,
     #[serde(default)]
@@ -49,12 +51,23 @@ enum ResponseMode {
 struct RedisGuardPlugin {
     marker: String,
     redis_status: String,
+    context_drop_log: Option<PathBuf>,
     on_request_mode: RequestMode,
     on_response_mode: ResponseMode,
 }
 
 struct RequestCtx {
     trace_tag: String,
+    drop_log: Option<PathBuf>,
+}
+
+impl Drop for RequestCtx {
+    fn drop(&mut self) {
+        if let Some(path) = &self.drop_log {
+            let mut log = std::fs::OpenOptions::new().append(true).open(path).expect("open context drop log");
+            writeln!(log, "drop").expect("record context drop");
+        }
+    }
 }
 
 impl DynamicPlugin for RedisGuardPlugin {
@@ -98,6 +111,7 @@ impl DynamicPlugin for RedisGuardPlugin {
         Ok(Self {
             marker,
             redis_status,
+            context_drop_log: cfg.context_drop_log,
             on_request_mode: cfg.on_request_mode,
             on_response_mode: cfg.on_response_mode,
         })
@@ -111,15 +125,12 @@ impl DynamicPlugin for RedisGuardPlugin {
             panic!("redis-guard forced request panic");
         }
         if req.meta.header("x-deny") == Some("1") || matches!(self.on_request_mode, RequestMode::ShortCircuit) {
-            let outcome = AbiRequestOutcome::short_circuit(
-                401,
-                vec![("x-guard-denied".to_string(), self.marker.clone())],
-                b"denied by redis-guard".to_vec(),
-            );
+            let outcome = AbiRequestOutcome::short_circuit(401, vec![("x-guard-denied".to_string(), self.marker.clone())], b"denied by redis-guard".to_vec());
             return Ok((
                 outcome,
                 RequestCtx {
                     trace_tag: "denied".to_string(),
+                    drop_log: self.context_drop_log.clone(),
                 },
             ));
         }
@@ -138,14 +149,20 @@ impl DynamicPlugin for RedisGuardPlugin {
                 value: self.redis_status.clone(),
             }],
         );
-        Ok((outcome, RequestCtx { trace_tag }))
+        Ok((
+            outcome,
+            RequestCtx {
+                trace_tag,
+                drop_log: self.context_drop_log.clone(),
+            },
+        ))
     }
 
     fn on_response(&self, resp: AbiResponse<'_>, ctx: Option<Self::RequestContext>) -> Result<AbiResponseOutcome, AbiError> {
         if resp.meta.header("x-force-resp-panic") == Some("1") || matches!(self.on_response_mode, ResponseMode::Panic) {
             panic!("redis-guard forced response panic");
         }
-        let tag = ctx.map(|c| c.trace_tag).unwrap_or_else(|| "no-ctx".to_string());
+        let tag = ctx.map(|mut context| std::mem::take(&mut context.trace_tag)).unwrap_or_else(|| "no-ctx".to_string());
         Ok(AbiResponseOutcome::continue_with(
             None,
             vec![

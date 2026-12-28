@@ -776,6 +776,74 @@ fn incremental_directory_reload_quarantine_and_allowlist() {
 }
 
 #[tokio::test]
+async fn request_context_drops_once_on_response_and_on_pre_ffi_rejection() {
+    let fixture_manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/abi_redis_fixture/Cargo.toml");
+    let target_dir = workspace_root().join("target/abi-redis-fixture-target");
+    let dylib_path = build_fixture_cdylib(&fixture_manifest, "abi_redis_fixture", &target_dir);
+    let drop_log = target_dir.join(format!("context-drops-{}", std::process::id()));
+    std::fs::write(&drop_log, "").expect("init context drop log");
+    let drops = || std::fs::read_to_string(&drop_log).expect("read context drop log").lines().count();
+
+    let repo = PluginRepository::new();
+    let opts = spacegate_plugin::dynamic::DylibLoadOptions {
+        circuit_breaker_threshold: 1,
+        circuit_breaker_cooldown: Duration::from_secs(60),
+        max_body_bytes: Some(64),
+        ..Default::default()
+    };
+    unsafe {
+        repo.register_dylib_with_options(&dylib_path, opts).expect("load redis fixture");
+    }
+    let id = PluginInstanceId {
+        code: "redis-guard".into(),
+        name: PluginInstanceName::named("context-lifetime"),
+    };
+    let config = json!({ "marker": "probe", "context_drop_log": drop_log });
+    repo.create_or_update_instance(PluginConfig::new(id.clone(), config)).expect("create instance");
+    let response_body = Arc::new(Mutex::new(None));
+    let call_svc = build_plugin_service_with_response_body(&repo, id, Arc::new(AtomicUsize::new(0)), response_body.clone());
+
+    let resp = call_svc(Request::new(SgBody::empty())).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()["x-ctx-trace"], "probe:disabled");
+    assert_eq!(drops(), 1, "on_response must consume the context exactly once");
+
+    *response_body.lock().unwrap() = Some(SgBody::full(vec![0; 65]));
+    let resp = call_svc(Request::new(SgBody::empty())).await;
+    assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(drops(), 2, "response body overflow must release the context");
+
+    let broken = futures_util::stream::iter([Err::<Frame<Bytes>, _>(std::io::Error::other("response read failed"))]);
+    *response_body.lock().unwrap() = Some(SgBody::new(http_body_util::StreamBody::new(broken)));
+    let resp = call_svc(Request::new(SgBody::empty())).await;
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(drops(), 3, "response body read error must release the context");
+
+    // 在读取响应体时，用同一实例的另一个请求触发熔断，确保只拦截响应阶段。
+    let (started, reading) = tokio::sync::oneshot::channel();
+    let (resume, resumed) = tokio::sync::oneshot::channel();
+    let stream = futures_util::stream::once(async move {
+        started.send(()).unwrap();
+        resumed.await.unwrap();
+        Ok::<_, Infallible>(Frame::data(Bytes::new()))
+    });
+    *response_body.lock().unwrap() = Some(SgBody::new(http_body_util::StreamBody::new(stream)));
+    let pending = tokio::spawn(call_svc(Request::new(SgBody::empty())));
+    reading.await.unwrap();
+    let panic_req = Request::builder().header("x-force-req-panic", "1").body(SgBody::empty()).unwrap();
+    assert_eq!(call_svc(panic_req).await.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(drops(), 3, "the pending request must still own its context");
+    resume.send(()).unwrap();
+    let resp = pending.await.unwrap();
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body = resp.into_body().dump().await.expect("dump 503 body");
+    assert!(String::from_utf8_lossy(body.get_dumped().unwrap()).contains("on_response skipped: circuit breaker open"));
+    let total_drops = drops();
+    std::fs::remove_file(drop_log).unwrap();
+    assert_eq!(total_drops, 4, "skipping on_response must destroy the context exactly once");
+}
+
+#[tokio::test]
 async fn runtime_timeout_and_circuit_breaker_protect_gateway() {
     let fixture_manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("abi_redis_fixture").join("Cargo.toml");
     let target_dir = workspace_root().join("target").join("abi-redis-fixture-target");

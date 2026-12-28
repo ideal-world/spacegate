@@ -295,14 +295,14 @@ async fn execute_abi_plugin_call(
         };
 
         let instance_for_ffi = instance.clone();
-        let raw_ctx_addr = req_ctx_guard.as_mut().map(ReqCtxGuard::take_raw_addr).unwrap_or(0);
-        // Keep `req_ctx_guard` dropped now that ownership of `raw_ctx_addr` is transferred to `on_response`.
-        drop(req_ctx_guard);
         let max_action_json_bytes = options.max_action_json_bytes;
         let max_body_bytes = options.max_body_bytes;
         let max_error_bytes = options.max_error_bytes;
 
         let ffi_result = run_guarded_ffi(&instance, &options, move || {
+            // 熔断或限流时闭包会被丢弃，只有实际调用响应回调时才移交上下文。
+            let raw_ctx_addr = req_ctx_guard.as_mut().map(ReqCtxGuard::take_raw_addr).unwrap_or(0);
+            drop(req_ctx_guard);
             instance_for_ffi.invoke_on_response(
                 on_response,
                 raw_ctx_addr,
