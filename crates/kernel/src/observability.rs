@@ -2,8 +2,13 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use hyper::{header, Request, Response, StatusCode, Version};
-use opentelemetry::{global, KeyValue};
+use hyper::{header, HeaderMap, Request, Response, StatusCode, Version};
+use opentelemetry::{
+    global,
+    trace::{SpanContext, SpanId, TraceContextExt, TraceFlags, TraceId, TraceState},
+    Context, KeyValue,
+};
+use tracing_opentelemetry::OpenTelemetrySpanExt;
 
 use crate::{extension::GatewayName, SgBody};
 
@@ -128,6 +133,69 @@ impl AccessLogContext {
 
     pub fn upstream_host(&self) -> String {
         self.fields.lock().ok().and_then(|fields| fields.upstream_host.clone()).unwrap_or_default()
+    }
+}
+
+/// 从请求头中提取唯一且严格符合 W3C 规范的 `traceparent`。
+///
+/// SDK propagator 会兼容更新的 trace-context 版本和首尾空白；网关边界只接受
+/// 版本 00、小写标识符以及单个请求头。
+pub fn extract_traceparent(headers: &HeaderMap) -> Option<Context> {
+    let mut values = headers.get_all("traceparent").iter();
+    let value = values.next()?.to_str().ok()?;
+    if values.next().is_some() {
+        return None;
+    }
+    let parts = value.split('-').collect::<Vec<_>>();
+    if parts.len() != 4
+        || parts[0] != "00"
+        || parts[1].len() != 32
+        || parts[2].len() != 16
+        || parts[3].len() != 2
+        || !is_lower_hex(parts[1])
+        || !is_lower_hex(parts[2])
+        || !is_lower_hex(parts[3])
+    {
+        return None;
+    }
+    let trace_id = TraceId::from_hex(parts[1]).ok()?;
+    let span_id = SpanId::from_hex(parts[2]).ok()?;
+    if trace_id == TraceId::INVALID || span_id == SpanId::INVALID {
+        return None;
+    }
+    let flags = u8::from_str_radix(parts[3], 16).ok()?;
+    let span_context = SpanContext::new(trace_id, span_id, TraceFlags::new(flags), true, TraceState::default());
+    span_context.is_valid().then(|| Context::new().with_remote_span_context(span_context))
+}
+
+fn is_lower_hex(value: &str) -> bool {
+    value.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// 将当前 OpenTelemetry span context 格式化为 W3C `traceparent`。
+pub fn active_traceparent(span: &tracing::Span) -> Option<String> {
+    let span_context = span.context().span().span_context().clone();
+    span_context.is_valid().then(|| {
+        format!(
+            "00-{}-{}-{:02x}",
+            span_context.trace_id(),
+            span_context.span_id(),
+            span_context.trace_flags() & TraceFlags::SAMPLED
+        )
+    })
+}
+
+/// 为新请求 span 设置远端父级并回写传播上下文；未启用追踪时只透传合法的请求头。
+pub fn inject_traceparent(headers: &mut HeaderMap, span: &tracing::Span) {
+    let parent = extract_traceparent(headers);
+    let has_valid_parent = parent.is_some();
+    if let Some(parent) = parent {
+        let _ = span.set_parent(parent);
+    }
+    if let Some(traceparent) = active_traceparent(span) {
+        headers.insert("traceparent", traceparent.parse().expect("formatted traceparent is ASCII"));
+    } else if !has_valid_parent {
+        headers.remove("traceparent");
     }
 }
 
@@ -318,6 +386,12 @@ fn http_instruments() -> &'static HttpInstruments {
     })
 }
 
+pub fn record_listener_sniff_timeout(listener_id: &str) {
+    static COUNTER: OnceLock<opentelemetry::metrics::Counter<u64>> = OnceLock::new();
+    let counter = COUNTER.get_or_init(|| global::meter("spacegate_kernel").u64_counter("spacegate.listener.sniff_timeouts").build());
+    counter.add(1, &[KeyValue::new("listener_id", listener_id.to_string())]);
+}
+
 pub fn http_protocol_version(version: Version) -> String {
     match version {
         Version::HTTP_10 => "1.0",
@@ -354,6 +428,7 @@ mod tests {
     use std::{collections::BTreeMap, time::Duration};
 
     use hyper::{header, Request, Response, StatusCode};
+    use opentelemetry::trace::TraceContextExt;
 
     use crate::{extension::GatewayName, observability::http_metric_labels, SgBody};
 
@@ -557,5 +632,53 @@ mod tests {
         assert!(json.contains("\"ai.asset_id\":\"deepseek-chat\""));
         assert!(json.contains("\"ai.total_tokens\":\"37\""));
         assert!(json.contains("\"mcp.tool\":\"search\""));
+    }
+
+    #[test]
+    fn inactive_tracer_only_forwards_a_single_valid_traceparent() {
+        let valid = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+        let span = tracing::Span::none();
+        for values in [
+            vec!["malformed"],
+            vec![valid, valid],
+            vec!["00-00000000000000000000000000000000-00f067aa0ba902b7-01"],
+            vec!["00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01"],
+        ] {
+            let mut headers = hyper::HeaderMap::new();
+            for value in values {
+                headers.append("traceparent", value.parse().expect("header"));
+            }
+            super::inject_traceparent(&mut headers, &span);
+            assert!(!headers.contains_key("traceparent"), "forwarded invalid headers: {headers:?}");
+        }
+
+        let mut headers = hyper::HeaderMap::new();
+        headers.insert("traceparent", valid.parse().expect("header"));
+        super::inject_traceparent(&mut headers, &span);
+        assert_eq!(headers["traceparent"], valid);
+    }
+
+    #[test]
+    fn traceparent_parser_accepts_only_one_strict_v00_header() {
+        let valid = Request::builder().header("traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01").body(SgBody::empty()).expect("request");
+        let context = super::extract_traceparent(valid.headers()).expect("valid traceparent");
+        assert_eq!(context.span().span_context().trace_id().to_string(), "4bf92f3577b34da6a3ce929d0e0e4736");
+
+        for value in [
+            "00-00000000000000000000000000000000-00f067aa0ba902b7-01",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01",
+            "00-4BF92F3577B34DA6A3CE929D0E0E4736-00f067aa0ba902b7-01",
+            "01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        ] {
+            let request = Request::builder().header("traceparent", value).body(SgBody::empty()).expect("request");
+            assert!(super::extract_traceparent(request.headers()).is_none(), "unexpectedly accepted {value}");
+        }
+
+        let duplicate = Request::builder()
+            .header("traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+            .header("traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b8-01")
+            .body(SgBody::empty())
+            .expect("request");
+        assert!(super::extract_traceparent(duplicate.headers()).is_none());
     }
 }

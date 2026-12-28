@@ -5,6 +5,7 @@ use opentelemetry::global;
 use opentelemetry::trace::TracerProvider as _;
 use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
 use opentelemetry_otlp::WithExportConfig;
+use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::{
     logs::SdkLoggerProvider,
     metrics::{PeriodicReader, SdkMeterProvider},
@@ -51,6 +52,7 @@ impl Drop for ObservabilityGuard {
 }
 
 pub fn init(config: &ObservabilityConfig) {
+    global::set_text_map_propagator(TraceContextPropagator::new());
     let config = config_with_env_overrides(config, |key| std::env::var(key));
     let _ = OTEL_GUARD.get_or_init(|| {
         let (guard, initialization_failed) = match build_guard(&config) {

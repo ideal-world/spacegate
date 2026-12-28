@@ -10,7 +10,7 @@ mod with_length_or_chunked;
 pub use with_length_or_chunked::req_length_or_chunked;
 pub use with_length_or_chunked::with_length_or_chunked;
 mod x_request_id;
-pub use x_request_id::{x_request_id, Snowflake, XRequestIdAlgo};
+pub use x_request_id::{canonical_request_id, generate_uuid_v4, is_valid_request_id, x_request_id, Snowflake, XRequestIdAlgo, X_REQUEST_ID_HEADER_NAME};
 mod parse_host;
 pub use parse_host::HostAndPort;
 mod h2_downgrade;

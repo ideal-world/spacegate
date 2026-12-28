@@ -206,6 +206,15 @@ fn mcp_path_method_match(path: String, method: impl Into<String>) -> SgHttpRoute
     }
 }
 
+fn sniff_timeout_from_env() -> Option<Duration> {
+    if let Ok(value) = std::env::var("SPACEGATE_SNIFF_TIMEOUT_MS") {
+        if let Ok(milliseconds) = value.parse::<u64>() {
+            return Some(Duration::from_millis(milliseconds));
+        }
+    }
+    std::env::var("SPACEGATE_SNIFF_TIMEOUT_SECS").ok().and_then(|value| value.parse::<u64>().ok()).map(Duration::from_secs)
+}
+
 /// Create a gateway service from plugins and http_routes
 pub(crate) fn create_service(item: ConfigItem, reloader: Reloader<HttpRouterService>) -> Result<ArcHyperService, BoxError> {
     let gateway_name: Arc<str> = item.gateway.name.into();
@@ -420,7 +429,10 @@ impl RunningSgGateway {
         for listener in &gateway.listeners {
             let ip = listener.ip.unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
             let addr = SocketAddr::new(ip, listener.port);
-            let mut listen = SgListen::new(addr, cancel_token.child_token());
+            let mut listen = SgListen::new(addr, cancel_token.child_token()).with_listener_id(addr.to_string());
+            if let Some(sniff_timeout) = sniff_timeout_from_env() {
+                listen = listen.with_sniff_timeout(sniff_timeout);
+            }
             if let SgProtocolConfig::Https { ref tls } = listener.protocol {
                 tracing::debug!("[SG.Server] Tls is init...mode:{:?}", tls.mode);
                 if SgTlsMode::Terminate == tls.mode {

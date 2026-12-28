@@ -22,9 +22,10 @@ use tracing_opentelemetry::OpenTelemetrySpanExt;
 use crate::{
     extension::{BackendHost, EnterTime, PeerAddr, Reflect, RouteName},
     observability::{
-        access_log_fields, client_ip, content_length, header_value, http_protocol_version, record_http_server_active_request, record_http_server_metrics_with_labels,
-        telemetry_json, AccessLogContext, HttpMetricLabels, TelemetryContext,
+        access_log_fields, active_traceparent, client_ip, content_length, header_value, http_protocol_version, inject_traceparent, record_http_server_active_request,
+        record_http_server_metrics_with_labels, telemetry_json, AccessLogContext, HttpMetricLabels, TelemetryContext,
     },
+    utils::{canonical_request_id, X_REQUEST_ID_HEADER_NAME},
     ArcHyperService, BoxResult, SgBody,
 };
 
@@ -197,7 +198,7 @@ impl Future for AccessLogFuture {
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.as_mut().get_mut();
-        let resp = match this.inner.as_mut().expect("request future polled after completion").as_mut().poll(cx) {
+        let mut resp = match this.inner.as_mut().expect("request future polled after completion").as_mut().poll(cx) {
             Poll::Pending => return Poll::Pending,
             Poll::Ready(result) => result.expect("infallible"),
         };
@@ -213,8 +214,26 @@ impl Future for AccessLogFuture {
         }
         finalizer.status = status;
         finalizer.response_body_size = content_length(resp.headers());
-        if let Some(id) = resp.headers().get("x-request-id").and_then(|value| value.to_str().ok()) {
+        let response_request_id = resp.headers().get(X_REQUEST_ID_HEADER_NAME).and_then(|value| value.to_str().ok()).map(str::to_owned);
+        let context_request_id = this.context.request_id();
+        let context_request_id_changed = context_request_id.as_deref().is_some_and(|id| id != finalizer.request_id);
+        if let Some(id) = context_request_id.as_deref().filter(|id| *id != finalizer.request_id) {
             finalizer.request_id = id.to_owned();
+        } else if let Some(id) = response_request_id.as_deref() {
+            finalizer.request_id = id.to_owned();
+        } else if let Some(id) = context_request_id {
+            finalizer.request_id = id;
+        }
+        finalizer.span.record("request_id", &finalizer.request_id);
+        if response_request_id.is_none() || context_request_id_changed {
+            if let Ok(value) = finalizer.request_id.parse() {
+                resp.headers_mut().insert(X_REQUEST_ID_HEADER_NAME, value);
+            }
+        }
+        if let Some(traceparent) = active_traceparent(&finalizer.span) {
+            if let Ok(value) = traceparent.parse() {
+                resp.headers_mut().insert("traceparent", value);
+            }
         }
         finalizer.route_name = resp.extensions().get::<RouteName>().map(|route| route.to_string()).unwrap_or_else(|| this.context.route_name());
         finalizer.upstream_host = resp.extensions().get::<BackendHost>().map(|host| host.to_string()).unwrap_or_else(|| this.context.upstream_host());
@@ -233,6 +252,7 @@ impl Drop for AccessLogFuture {
             if let Some(id) = self.context.request_id() {
                 finalizer.request_id = id;
             }
+            finalizer.span.record("request_id", &finalizer.request_id);
             finalizer.finish();
         }
     }
@@ -401,13 +421,17 @@ where
         let host = req.uri().host().map(str::to_string).or_else(|| req.headers().get(hyper::header::HOST).and_then(|v| v.to_str().ok()).map(str::to_string)).unwrap_or_default();
         let protocol = format!("{:?}", req.version());
         let protocol_version_label = http_protocol_version(req.version());
-        let request_id = req.headers().get("x-request-id").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+        let request_id = canonical_request_id(req.headers());
+        req.headers_mut().insert(X_REQUEST_ID_HEADER_NAME, request_id.clone());
+        let request_id = request_id.to_str().expect("canonical request ID is ASCII").to_string();
         let x_forwarded_for = header_value(req.headers(), "x-forwarded-for");
         let user_agent = header_value(req.headers(), "user-agent");
         let client_ip_label = client_ip(req.headers(), self.peer);
         let request_body_size = content_length(req.headers());
         let peer_addr_label = self.peer.to_string();
-        let span = tracing::info_span!(
+        let span = tracing::span!(
+            parent: None,
+            tracing::Level::INFO,
             "http.server.request",
             http.method = %method,
             http.path = %path,
@@ -418,6 +442,7 @@ where
             peer_addr = %self.peer,
             duration_ms = tracing::field::Empty
         );
+        inject_traceparent(req.headers_mut(), &span);
         let gateway_label = self.gateway_name.to_string();
         let telemetry_context = TelemetryContext::default();
         let access_log_context = AccessLogContext::default();
@@ -439,6 +464,7 @@ where
         req.extensions_mut().insert(enter_time);
         req.extensions_mut().insert(telemetry_context.clone());
         req.extensions_mut().insert(access_log_context.clone());
+        access_log_context.set_request_id(request_id.clone());
         let finalizer = AccessLogFinalizer {
             finalized: false,
             enter_time,

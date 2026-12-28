@@ -3,7 +3,7 @@ use std::{
     sync::{atomic::AtomicU64, OnceLock},
 };
 
-use hyper::{http::HeaderValue, Request, Response};
+use hyper::{http::HeaderValue, HeaderMap, Request, Response};
 
 use crate::{helper_layers::function::Inner, SgBody};
 
@@ -13,17 +13,46 @@ pub trait XRequestIdAlgo {
 }
 /// The header name for `x-request-id`.
 pub const X_REQUEST_ID_HEADER_NAME: &str = "x-request-id";
+
+pub fn is_valid_request_id(value: &HeaderValue) -> bool {
+    let Ok(value) = value.to_str() else {
+        return false;
+    };
+    !value.is_empty() && value.len() <= 128 && value.bytes().all(|byte| (0x21..=0x7e).contains(&byte) && !byte.is_ascii_whitespace())
+}
+
+pub fn canonical_request_id(headers: &HeaderMap) -> HeaderValue {
+    let mut values = headers.get_all(X_REQUEST_ID_HEADER_NAME).iter();
+    if let (Some(value), None) = (values.next(), values.next()) {
+        if is_valid_request_id(value) {
+            return value.clone();
+        }
+    }
+    generate_uuid_v4()
+}
+
+pub fn generate_uuid_v4() -> HeaderValue {
+    let mut bytes = rand::random::<[u8; 16]>();
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let value = format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7], bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
+    );
+    HeaderValue::from_str(&value).expect("generated UUID is a valid header value")
+}
 /// Add a `x-request-id` header to the request and then response.
 ///
 /// If the request already has a `x-request-id` header, it will be used.
 pub async fn x_request_id<A: XRequestIdAlgo>(mut request: Request<SgBody>, inner: Inner) -> Response<SgBody> {
-    let id = if let Some(id) = request.headers().get(X_REQUEST_ID_HEADER_NAME) {
-        id.clone()
-    } else {
-        let id = A::generate();
-        request.headers_mut().insert(X_REQUEST_ID_HEADER_NAME, id.clone());
-        id
+    let id = {
+        let mut values = request.headers().get_all(X_REQUEST_ID_HEADER_NAME).iter();
+        match (values.next(), values.next()) {
+            (Some(value), None) if is_valid_request_id(value) => value.clone(),
+            _ => A::generate(),
+        }
     };
+    request.headers_mut().insert(X_REQUEST_ID_HEADER_NAME, id.clone());
     if let (Some(context), Ok(id)) = (request.extensions().get::<crate::observability::AccessLogContext>(), id.to_str()) {
         context.set_request_id(id);
     }
@@ -79,4 +108,26 @@ fn machine_id() -> u64 {
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canonical_request_id_rejects_missing_duplicate_and_unsafe_values() {
+        for request in [
+            Request::builder().body(SgBody::empty()).expect("request"),
+            Request::builder().header(X_REQUEST_ID_HEADER_NAME, "").body(SgBody::empty()).expect("request"),
+            Request::builder().header(X_REQUEST_ID_HEADER_NAME, "bad value").body(SgBody::empty()).expect("request"),
+            Request::builder().header(X_REQUEST_ID_HEADER_NAME, "one").header(X_REQUEST_ID_HEADER_NAME, "two").body(SgBody::empty()).expect("request"),
+        ] {
+            let id = canonical_request_id(request.headers());
+            assert!(is_valid_request_id(&id));
+            assert_eq!(id.to_str().expect("ascii").len(), 36);
+        }
+
+        let request = Request::builder().header(X_REQUEST_ID_HEADER_NAME, "request-123").body(SgBody::empty()).expect("request");
+        assert_eq!(canonical_request_id(request.headers()), HeaderValue::from_static("request-123"));
+    }
 }
