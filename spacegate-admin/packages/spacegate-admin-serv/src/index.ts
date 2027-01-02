@@ -1,4 +1,4 @@
-import type { CoreConfig } from '@h-ai/core'
+import type { CoreConfig, HttpTracingConfig } from '@h-ai/core'
 import type { ServConfigInput, ServNodeServer } from '@h-ai/serv'
 import type { SpacegateAdminServerPlugin } from './plugin-extension.js'
 import process from 'node:process'
@@ -35,7 +35,7 @@ function parseMiniappPort(value: string | undefined): number | undefined {
   return port
 }
 
-export async function startServer(options: { readonly plugins?: readonly SpacegateAdminServerPlugin[], readonly configDir?: string } = {}): Promise<void> {
+export async function startServer(options: { readonly plugins?: readonly SpacegateAdminServerPlugin[], readonly configDir?: string, readonly tracing?: HttpTracingConfig } = {}): Promise<void> {
   // 加载配置后按依赖顺序初始化；日志设置沿用 _core.yml。
   core.init({ configDir: options.configDir ?? './config' })
   await initializeModules(options)

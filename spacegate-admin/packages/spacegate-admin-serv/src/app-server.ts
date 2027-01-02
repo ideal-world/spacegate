@@ -1,4 +1,4 @@
-import type { CoreConfig } from '@h-ai/core'
+import type { CoreConfig, HttpTracingConfig } from '@h-ai/core'
 import type { ServHttpApp } from '@h-ai/serv'
 import type { SpacegateAdminServerPlugin, SpacegateAdminServerPluginContext } from './plugin-extension.js'
 import type { CreateServerProceduresOptions } from './server/procedures/index.js'
@@ -54,8 +54,8 @@ function createProceduresOptions(): CreateServerProceduresOptions {
   }
 }
 
-function createPluginProcedures(plugins: readonly SpacegateAdminServerPlugin[]) {
-  const spacegateClient = createSpacegateUpstreamClient()
+function createPluginProcedures(plugins: readonly SpacegateAdminServerPlugin[], tracing?: HttpTracingConfig) {
+  const spacegateClient = createSpacegateUpstreamClient({ tracing })
   const { app } = createProceduresOptions()
   const pluginContext: SpacegateAdminServerPluginContext = {
     spacegateClient,
@@ -82,7 +82,7 @@ function createPluginProcedures(plugins: readonly SpacegateAdminServerPlugin[]) 
  * const server = serv.listen(app, { host: '127.0.0.1', port: 3000 })
  * ```
  */
-export function createServerApp(options: { readonly plugins?: readonly SpacegateAdminServerPlugin[] } = {}): ServHttpApp {
+export function createServerApp(options: { readonly plugins?: readonly SpacegateAdminServerPlugin[], readonly tracing?: HttpTracingConfig } = {}): ServHttpApp {
   const plugins = options.plugins ?? []
   const extensions = contracts.validateAdminPlugins(plugins)
   const ring = crypto.transport.parseServerKeyRing(process.env.HAI_CRYPTO_TRANSPORT_SERVERKEYRING)
@@ -106,8 +106,9 @@ export function createServerApp(options: { readonly plugins?: readonly Spacegate
   ]
 
   return serv.createApp({
+    tracing: options.tracing ?? coreConfig.tracing,
     contract: { ...contracts.spacegateAdminContract, ...extensions },
-    procedures: createPluginProcedures(plugins),
+    procedures: createPluginProcedures(plugins, options.tracing ?? coreConfig.tracing),
     auth: { iam },
     refreshCookie: {
       secure: security.secureRefreshCookie,
@@ -133,6 +134,7 @@ export function createServerApp(options: { readonly plugins?: readonly Spacegate
       ...(corsConfig
         ? [{
             middleware: serv.cors({
+              tracing: options.tracing ?? coreConfig.tracing,
               origin: security.allowOrigin,
               credentials: corsConfig.credentials,
               allowedHeaders: [...new Set([...corsConfig.allowedHeaders, 'X-Client-Id', 'X-Encrypted', 'X-Hai-Transport', 'X-Request-Client', 'X-HAI-Token-Transport'])],
@@ -177,14 +179,16 @@ export function createServerApp(options: { readonly plugins?: readonly Spacegate
  * serv.listen(miniapp, { host: '127.0.0.1', port: 3001 })
  * ```
  */
-export function createMiniappServerApp(options: { readonly plugins?: readonly SpacegateAdminServerPlugin[] } = {}): ServHttpApp {
+export function createMiniappServerApp(options: { readonly plugins?: readonly SpacegateAdminServerPlugin[], readonly tracing?: HttpTracingConfig } = {}): ServHttpApp {
   const plugins = (options.plugins ?? []).filter(plugin => plugin.enableMiniapp === true)
   const extensions = contracts.validateAdminPlugins(plugins)
   const servConfig = ServConfigSchema.parse(core.config.getOrThrow('serv'))
   const { rateLimit: _rateLimit, ...httpConfig } = servConfig.http
+  const tracing = options.tracing ?? core.config.get<CoreConfig>('core')?.tracing
   return serv.createApp({
+    tracing,
     contract: { ...contracts.spacegateAdminContract, ...extensions },
-    procedures: createPluginProcedures(plugins),
+    procedures: createPluginProcedures(plugins, tracing),
     auth: { iam },
     // 小程序无法实现 SM2；native body 通道只对固定客户端标识开放，且必须 HTTPS 终止。
     refreshCookie: {

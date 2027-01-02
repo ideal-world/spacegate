@@ -234,7 +234,7 @@ export async function uploadAvatar(userId: string, input: AvatarUpload, context:
   const apiPrefix = core.config.getOrThrow<ServConfig>('serv').http.apiPrefix
   // 只保存生成资源路径，公开 Origin 由客户端已配置的 API 地址决定，禁止信任 Host。
   const avatarUrl = `${apiPrefix}/assets/${key}`
-  const updated = await iam.user.updateUser(userId, { avatarUrl })
+  const updated = await iam.user.replaceAvatar(userId, avatarUrl, userId === context.session?.userId ? { accessToken: context.accessToken ?? '' } : undefined)
   if (!updated.success) {
     const cleaned = await storage.file.delete(key)
     if (!cleaned.success)
@@ -242,7 +242,7 @@ export async function uploadAvatar(userId: string, input: AvatarUpload, context:
     return updated
   }
   // 更新成功后删除旧头像；只清理此用户且符合服务端生成规则的资源。
-  const oldKey = current.data.avatarUrl?.split('/assets/')[1]
+  const oldKey = updated.data.previousAvatarUrl?.split('/assets/')[1]
   if (oldKey && oldKey.startsWith(`avatars/${userId}/`) && /^avatars\/[\w-]+\/[\w-]+\.(?:png|jpg|webp)$/.test(oldKey)) {
     const cleaned = await storage.file.delete(oldKey)
     if (!cleaned.success)

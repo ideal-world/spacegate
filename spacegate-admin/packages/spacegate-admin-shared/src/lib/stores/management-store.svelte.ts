@@ -1087,7 +1087,10 @@ export class ManagementStore {
   }
 
   async saveProfile(data: UserProfileSubmitData): Promise<boolean> {
-    return this.savePreferences({ displayName: data.displayName?.trim() ?? '', email: data.email?.trim() ?? '' })
+    return this.savePreferences({
+      ...(data.displayName === undefined ? {} : { displayName: data.displayName.trim() }),
+      ...(data.email === undefined ? {} : { email: data.email.trim() }),
+    })
   }
 
   async savePreferences(data: ProfileUpdate): Promise<boolean> {

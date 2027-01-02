@@ -16,6 +16,7 @@ use hyper_util::rt::TokioIo;
 use opentelemetry::trace::TraceContextExt;
 use tokio::net::TcpStream;
 use tokio_rustls::rustls;
+use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
@@ -267,6 +268,11 @@ pub trait TcpService: 'static + Send + Sync {
     fn sniff_peek_size(&self) -> usize;
     fn sniff(&self, peek_buf: &[u8]) -> bool;
     fn handle(&self, stream: TcpStream, peer: SocketAddr) -> BoxFuture<'static, BoxResult<()>>;
+
+    /// 收到停止信号后排空在途请求；自定义 TCP 服务默认等待现有处理结束。
+    fn handle_with_shutdown(&self, stream: TcpStream, peer: SocketAddr, _shutdown: CancellationToken) -> BoxFuture<'static, BoxResult<()>> {
+        self.handle(stream, peer)
+    }
 }
 type ConnectionBuilder = hyper_util::server::conn::auto::Builder<hyper_util::rt::TokioExecutor>;
 
@@ -311,12 +317,23 @@ impl TcpService for Http {
             || peeked.starts_with(b"PRI * HTTP/2.0")
     }
     fn handle(&self, stream: TcpStream, peer: SocketAddr) -> BoxFuture<'static, BoxResult<()>> {
+        self.handle_with_shutdown(stream, peer, CancellationToken::new())
+    }
+
+    fn handle_with_shutdown(&self, stream: TcpStream, peer: SocketAddr, shutdown: CancellationToken) -> BoxFuture<'static, BoxResult<()>> {
         let io = TokioIo::new(stream);
         let service = HyperServiceAdapter::with_gateway_name(self.inner_service.clone(), peer, self.gateway_name.clone());
         let builder = self.connection_builder.clone();
         Box::pin(async move {
             let conn = builder.serve_connection_with_upgrades(io, service);
-            conn.await
+            tokio::pin!(conn);
+            tokio::select! {
+                result = &mut conn => result,
+                () = shutdown.cancelled() => {
+                    conn.as_mut().graceful_shutdown();
+                    conn.await
+                }
+            }
         })
     }
 }
@@ -354,13 +371,27 @@ impl TcpService for Https {
         peeked.starts_with(b"\x16\x03")
     }
     fn handle(&self, stream: TcpStream, peer: SocketAddr) -> BoxFuture<'static, BoxResult<()>> {
+        self.handle_with_shutdown(stream, peer, CancellationToken::new())
+    }
+
+    fn handle_with_shutdown(&self, stream: TcpStream, peer: SocketAddr, shutdown: CancellationToken) -> BoxFuture<'static, BoxResult<()>> {
         let service = HyperServiceAdapter::with_gateway_name(self.inner_service.clone(), peer, self.gateway_name.clone());
         let builder = self.connection_builder.clone();
         let connector = tokio_rustls::TlsAcceptor::from(self.tls_config.clone());
         Box::pin(async move {
-            let accepted = connector.accept(stream).await?;
+            let accepted = tokio::select! {
+                result = connector.accept(stream) => result?,
+                () = shutdown.cancelled() => return Ok(()),
+            };
             let conn = builder.serve_connection_with_upgrades(TokioIo::new(accepted), service);
-            conn.await
+            tokio::pin!(conn);
+            tokio::select! {
+                result = &mut conn => result,
+                () = shutdown.cancelled() => {
+                    conn.as_mut().graceful_shutdown();
+                    conn.await
+                }
+            }
         })
     }
 }
@@ -433,6 +464,7 @@ where
             parent: None,
             tracing::Level::INFO,
             "http.server.request",
+            otel.kind = "server",
             http.method = %method,
             http.path = %path,
             http.host = %host,

@@ -270,7 +270,8 @@ describe('spacegate-admin-serv mini administration', () => {
     expect(current.success).toBe(true)
     if (current.success)
       expect(current.data.metadata).toMatchObject({ locale: 'en-US', theme: 'light' })
-    expect((await call('/profile/update', { email: 'temporary@example.com' }, userToken)).success).toBe(true)
+    const normalized = await call<AdminUser>('/profile/update', { email: 'Temporary@Example.COM' }, userToken)
+    expect(normalized.success && normalized.data.email).toBe('temporary@example.com')
     // 1.0.0-rc.1 修改邮箱会递增凭据版本并使旧会话失效，重新登录后再验证清空邮箱。
     const reloginAfterEmailSet = await call<LoginData>('/auth/login', { identifier: user.username, password: TEST_PASSWORD })
     expect(reloginAfterEmailSet.success).toBe(true)
@@ -280,7 +281,7 @@ describe('spacegate-admin-serv mini administration', () => {
     const cleared = await call<AdminUser>('/profile/update', { email: '' }, userToken)
     expect(cleared.success).toBe(true)
     if (cleared.success)
-      expect(cleared.data.email).toBe('')
+      expect(cleared.data.email).toBeUndefined()
     const reloginAfterEmailClear = await call<LoginData>('/auth/login', { identifier: user.username, password: TEST_PASSWORD })
     expect(reloginAfterEmailClear.success).toBe(true)
     if (!reloginAfterEmailClear.success)

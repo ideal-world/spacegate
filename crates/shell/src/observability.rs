@@ -1,4 +1,4 @@
-use std::sync::OnceLock;
+use std::sync::{Once, OnceLock};
 use std::time::Duration;
 
 use opentelemetry::global;
@@ -23,25 +23,28 @@ pub struct ObservabilityGuard {
     tracer_provider: Option<SdkTracerProvider>,
     meter_provider: Option<SdkMeterProvider>,
     logger_provider: Option<SdkLoggerProvider>,
+    shutdown: Once,
 }
 
 impl ObservabilityGuard {
     pub fn shutdown(&self) {
-        if let Some(provider) = &self.tracer_provider {
-            if let Err(err) = provider.shutdown() {
-                eprintln!("failed to shutdown otel tracer provider: {err}");
+        self.shutdown.call_once(|| {
+            if let Some(provider) = &self.tracer_provider {
+                if let Err(err) = provider.shutdown() {
+                    eprintln!("failed to shutdown otel tracer provider: {err}");
+                }
             }
-        }
-        if let Some(provider) = &self.meter_provider {
-            if let Err(err) = provider.shutdown() {
-                eprintln!("failed to shutdown otel meter provider: {err}");
+            if let Some(provider) = &self.meter_provider {
+                if let Err(err) = provider.shutdown() {
+                    eprintln!("failed to shutdown otel meter provider: {err}");
+                }
             }
-        }
-        if let Some(provider) = &self.logger_provider {
-            if let Err(err) = provider.shutdown() {
-                eprintln!("failed to shutdown otel logger provider: {err}");
+            if let Some(provider) = &self.logger_provider {
+                if let Err(err) = provider.shutdown() {
+                    eprintln!("failed to shutdown otel logger provider: {err}");
+                }
             }
-        }
+        });
     }
 }
 
@@ -65,6 +68,7 @@ pub fn init(config: &ObservabilityConfig) {
                         tracer_provider: None,
                         meter_provider: None,
                         logger_provider: None,
+                        shutdown: Once::new(),
                     },
                     true,
                 )
@@ -79,6 +83,18 @@ pub fn init(config: &ObservabilityConfig) {
         });
         guard
     });
+}
+
+/// 刷新并关闭已配置的 OpenTelemetry provider。
+///
+/// 进程宿主拥有关闭责任：先停止接收请求，等待网关在途 HTTP/SSE 请求和宿主队列排空，
+/// 再退出异步 runtime，最后在同步进程退出边界调用此函数。
+/// 配置监听器退出不会自动关闭 provider，以免丢失后续 drain 期间结束的 Span。
+/// 未初始化时无操作；初始化后重复调用只执行一次刷新和关闭。
+pub fn shutdown() {
+    if let Some(guard) = OTEL_GUARD.get() {
+        guard.shutdown();
+    }
 }
 
 /// 返回首次初始化时的生效值；不重新读取环境变量，也不返回可能含凭据的 URI 部分。
@@ -165,6 +181,7 @@ fn build_guard(config: &ObservabilityConfig) -> Result<ObservabilityGuard, Box<d
             tracer_provider: None,
             meter_provider: None,
             logger_provider: None,
+            shutdown: Once::new(),
         });
     }
 
@@ -173,6 +190,7 @@ fn build_guard(config: &ObservabilityConfig) -> Result<ObservabilityGuard, Box<d
         tracer_provider: None,
         meter_provider: None,
         logger_provider: None,
+        shutdown: Once::new(),
     };
 
     let trace_layer = if config.traces.enabled {
@@ -273,6 +291,16 @@ fn build_span_exporter(config: &ObservabilityConfig) -> Result<opentelemetry_otl
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    };
+
+    use opentelemetry::trace::{Span, Tracer};
+    use opentelemetry_sdk::{
+        error::OTelSdkResult,
+        trace::{BatchConfigBuilder, BatchSpanProcessor, SpanData, SpanExporter},
+    };
     use spacegate_config::model::{LogConfig, MetricConfig};
 
     use super::*;
@@ -362,6 +390,52 @@ mod tests {
         assert_eq!(config.metrics.export_interval_ms, 15000);
         assert!(config.logs.enabled);
         assert_eq!(config.logs.level, "warn");
+    }
+
+    #[derive(Clone, Debug)]
+    struct FlushExporter {
+        exported: Arc<Mutex<usize>>,
+        shutdowns: Arc<AtomicUsize>,
+    }
+
+    impl SpanExporter for FlushExporter {
+        fn export(&self, batch: Vec<SpanData>) -> impl std::future::Future<Output = OTelSdkResult> + Send {
+            *self.exported.lock().expect("export count lock") += batch.len();
+            std::future::ready(Ok(()))
+        }
+
+        fn shutdown_with_timeout(&self, _timeout: std::time::Duration) -> OTelSdkResult {
+            self.shutdowns.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn observability_guard_shutdown_flushes_and_is_idempotent() {
+        let exported = Arc::new(Mutex::new(0));
+        let shutdowns = Arc::new(AtomicUsize::new(0));
+        let exporter = FlushExporter {
+            exported: exported.clone(),
+            shutdowns: shutdowns.clone(),
+        };
+        let processor = BatchSpanProcessor::builder(exporter).with_batch_config(BatchConfigBuilder::default().with_scheduled_delay(Duration::from_secs(3600)).build()).build();
+        let provider = SdkTracerProvider::builder().with_span_processor(processor).build();
+        let tracer = provider.tracer("shutdown-test");
+        let mut span = tracer.span_builder("tail-span").start(&tracer);
+        span.end();
+        assert_eq!(*exported.lock().expect("export count lock"), 0);
+
+        let guard = ObservabilityGuard {
+            tracer_provider: Some(provider),
+            meter_provider: None,
+            logger_provider: None,
+            shutdown: Once::new(),
+        };
+        guard.shutdown();
+        guard.shutdown();
+
+        assert_eq!(*exported.lock().expect("export count lock"), 1);
+        assert_eq!(shutdowns.load(Ordering::SeqCst), 1);
     }
 }
 

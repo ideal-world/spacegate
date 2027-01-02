@@ -1,10 +1,11 @@
-import type { SpacegateAdminServerPlugin } from '../src/plugin-extension.js'
+import type { HttpTracingConfig } from '@h-ai/core'
+import type { SpacegateAdminServerPlugin, SpacegateAdminServerPluginContext } from '../src/plugin-extension.js'
 import { mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { audit } from '@h-ai/audit'
 import { cache } from '@h-ai/cache'
-import { core } from '@h-ai/core'
+import { core, HaiCommonError } from '@h-ai/core'
 import { crypto } from '@h-ai/crypto'
 import { iam } from '@h-ai/iam'
 import { reldb } from '@h-ai/reldb'
@@ -41,6 +42,50 @@ it('checks plugin compatibility before starting modules or invoking init hooks',
   await expect(initializeModules({ plugins: [plugin] })).rejects.toThrow(/reports.*contractVersion/)
   expect(plugin.init).not.toHaveBeenCalled()
   expect(reldb.isInitialized).toBe(false)
+})
+
+it('preserves the host tracing override in plugin init and retried close upstream calls', async () => {
+  vi.stubEnv('HAI_ADMIN_DEFAULT_PASSWORD', 'Bootstrap-plugin-tracing-Admin123!')
+  vi.stubEnv('HAI_SPACEGATE_ADMINBASEURL', 'http://localhost:9080')
+  vi.stubEnv('HAI_SPACEGATE_ADMINAK', 'test-admin-ak')
+  vi.stubEnv('HAI_SPACEGATE_ADMINSK', 'test-admin-sk')
+  core.init({ configDir: './config' })
+  const tracing: HttpTracingConfig = { traceHeader: 'X-Correlation-Id', compatTraceHeaders: [] }
+  const inject = vi.spyOn(core.tracing, 'injectTraceHeaders')
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async input => String(input).endsWith('/auth/login')
+    ? new Response(null, { headers: { 'set-cookie': 'jwt=test-token; HttpOnly; Path=/' } })
+    : Response.json(['gateway'], { headers: { 'x-server-version': '1' } }))
+  const request = async ({ spacegateClient }: SpacegateAdminServerPluginContext) => {
+    const result = await spacegateClient.configNames()
+    expect(result.success).toBe(true)
+  }
+  const close = vi.fn(request).mockImplementationOnce(async (context) => {
+    await request(context)
+    throw new Error('Transient plugin close failure')
+  })
+  const plugin: SpacegateAdminServerPlugin = {
+    id: 'lifecycle-tracing',
+    contractVersion: 1,
+    contract: { lifecycleTracing: {} },
+    createProcedures: () => ({ lifecycleTracing: {} }),
+    init: request,
+    close,
+  }
+
+  await initializeModules({ plugins: [plugin], tracing })
+  expect(inject).toHaveBeenCalledTimes(2)
+  const initRules = inject.mock.calls.map(([, rules]) => rules)
+  inject.mockClear()
+
+  await expect(closeModules()).rejects.toThrow('Application cleanup failed')
+  expect(inject).toHaveBeenCalledTimes(2)
+  const closeRules = inject.mock.calls.map(([, rules]) => rules)
+  inject.mockClear()
+
+  await closeModules()
+  expect(close).toHaveBeenCalledTimes(2)
+  expect(inject).toHaveBeenCalledTimes(2)
+  expect([...initRules, ...closeRules, ...inject.mock.calls.map(([, rules]) => rules)].every(rules => rules === tracing)).toBe(true)
 })
 
 it.each([
@@ -119,4 +164,27 @@ it('retains plugins whose close hook failed so closeModules retry closes them cl
   expect(secondClose).toHaveBeenCalledTimes(1)
   expect(firstClose).toHaveBeenCalledTimes(2)
   expect(reldb.isInitialized).toBe(false)
+})
+
+it('closes telemetry on startup rollback and reports safe failure codes on shutdown', async () => {
+  vi.stubEnv('HAI_ADMIN_DEFAULT_PASSWORD', 'abc')
+  const close = vi.spyOn(core.telemetry, 'close').mockResolvedValue(core.ok(undefined))
+  await expect(initializeModules()).rejects.toThrow()
+  expect(close).toHaveBeenCalledOnce()
+  close.mockResolvedValueOnce(core.err(HaiCommonError.INTERNAL_ERROR, 'sensitive collector details'))
+  const error = vi.spyOn(core.logger, 'error')
+  await expect(closeModules()).rejects.toThrow('Application cleanup failed')
+  expect(error).toHaveBeenCalledWith('Failed to close telemetry', { error: HaiCommonError.INTERNAL_ERROR.code })
+  expect(JSON.stringify(error.mock.calls)).not.toContain('sensitive collector details')
+  await closeModules()
+})
+
+it('stops startup and closes telemetry when native telemetry initialization fails', async () => {
+  const init = vi.spyOn(core.telemetry, 'init').mockResolvedValueOnce(core.err(HaiCommonError.INTERNAL_ERROR, 'telemetry initialization failed'))
+  const close = vi.spyOn(core.telemetry, 'close')
+  const databaseInit = vi.spyOn(reldb, 'init')
+  await expect(initializeModules()).rejects.toThrow('Failed to initialize telemetry')
+  expect(init).toHaveBeenCalledExactlyOnceWith()
+  expect(databaseInit).not.toHaveBeenCalled()
+  expect(close).toHaveBeenCalledOnce()
 })

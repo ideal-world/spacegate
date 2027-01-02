@@ -1,4 +1,4 @@
-import type { HaiResult } from '@h-ai/core'
+import type { HaiResult, HttpTracingConfig } from '@h-ai/core'
 import type {
   PluginInstanceId,
   SpacegateConfigGetOutput,
@@ -99,6 +99,7 @@ export type SpacegateUpstreamConfig = z.infer<typeof SpacegateUpstreamConfigSche
 export type SpacegateFetch = typeof globalThis.fetch
 
 export interface SpacegateUpstreamClientOptions {
+  readonly tracing?: HttpTracingConfig
   /** 显式配置；省略时在首次请求时从 `core.config` / 环境变量解析。 */
   readonly config?: Partial<SpacegateUpstreamConfig>
   /** 注入的 fetch 实现，便于无网络测试。 */
@@ -217,7 +218,11 @@ class SpacegateUpstreamClientImpl implements SpacegateUpstreamClient {
   private lastVersion: number | undefined
 
   constructor(options: SpacegateUpstreamClientOptions) {
-    this.fetchFn = options.fetchFn ?? globalThis.fetch
+    const fetchFn = options.fetchFn ?? globalThis.fetch
+    this.fetchFn = (input, init) => core.tracing.withSpan('spacegate.upstream', { kind: 'client' }, () => {
+      const headers = core.tracing.injectTraceHeaders(new Headers(init?.headers), options.tracing)
+      return fetchFn(input, { ...init, headers })
+    })
     this.now = options.now ?? Date.now
     this.overrides = options.config
   }

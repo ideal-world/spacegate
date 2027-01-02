@@ -25,6 +25,7 @@
 ```bash
 pnpm typecheck
 pnpm test
+pnpm test:browser:otel
 pnpm compile
 ```
 

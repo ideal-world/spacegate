@@ -104,7 +104,12 @@ impl<L: Listen> Stream for ListenerWrapper<L> {
     }
 }
 
-/// Startup the gateway with custom shutdown signal
+/// 启动网关并监听配置，直到取消信号触发、监听流结束或配置处理失败。
+///
+/// 返回仅代表配置监听器退出，不代表在途 HTTP/SSE 请求或宿主队列已排空。
+/// 此函数不关闭进程级 OpenTelemetry provider。宿主须先调用
+/// [`RunningSgGateway::global_reset`] 等待网关停止并排空，再完成自己的队列与资源清理，
+/// 退出异步 runtime 后，最后调用 [`crate::observability::shutdown`] 刷新尾部遥测。
 pub async fn startup_with_shutdown_signal<C>(config: C, shutdown_signal: CancellationToken) -> Result<(), BoxError>
 where
     C: Retrieve + CreateListener + 'static,

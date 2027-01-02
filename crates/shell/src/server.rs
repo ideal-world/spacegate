@@ -242,6 +242,8 @@ pub(crate) fn create_service(item: ConfigItem, reloader: Reloader<HttpRouterServ
 pub struct RunningSgGateway {
     pub gateway_name: Arc<str>,
     token: CancellationToken,
+    force_shutdown: CancellationToken,
+    listeners_drained: Vec<tokio::sync::oneshot::Receiver<()>>,
     handle: tokio::task::JoinHandle<()>,
     pub reloader: Reloader<HttpRouterService>,
     shutdown_timeout: Duration,
@@ -425,11 +427,12 @@ impl RunningSgGateway {
         }
 
         let gateway_name: Arc<str> = Arc::from(gateway.name.to_string());
+        let force_shutdown = CancellationToken::new();
         let mut listens: Vec<SgListen> = Vec::new();
         for listener in &gateway.listeners {
             let ip = listener.ip.unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
             let addr = SocketAddr::new(ip, listener.port);
-            let mut listen = SgListen::new(addr, cancel_token.child_token()).with_listener_id(addr.to_string());
+            let mut listen = SgListen::new(addr, cancel_token.child_token()).with_listener_id(addr.to_string()).with_force_shutdown(force_shutdown.child_token());
             if let Some(sniff_timeout) = sniff_timeout_from_env() {
                 listen = listen.with_sniff_timeout(sniff_timeout);
             }
@@ -486,16 +489,24 @@ impl RunningSgGateway {
 
         // let cancel_guard = cancel_token.clone().drop_guard();
         let cancel_task = cancel_token.clone().cancelled_owned();
+        let (listens, listeners_drained): (Vec<_>, Vec<_>) = listens
+            .into_iter()
+            .map(|listen| {
+                let (completed, drained) = tokio::sync::oneshot::channel();
+                ((listen, completed), drained)
+            })
+            .unzip();
         let handle = {
             let gateway_name = gateway_name.clone();
             tokio::task::spawn(async move {
                 let mut join_set = tokio::task::JoinSet::new();
-                for listen in listens {
+                for (listen, completed) in listens {
                     join_set.spawn(async move {
                         let id = listen.listener_id.clone();
                         if let Err(e) = listen.listen().await {
                             tracing::error!("[Sg.Server] listen error: {e}")
                         }
+                        let _ = completed.send(());
                         tracing::info!("[Sg.Server] listener[{id}] quit listening")
                     });
                 }
@@ -511,6 +522,8 @@ impl RunningSgGateway {
         Ok(RunningSgGateway {
             gateway_name: gateway_name.clone(),
             token: cancel_token,
+            force_shutdown,
+            listeners_drained,
             handle,
             shutdown_timeout: Duration::from_secs(10),
             reloader,
@@ -521,8 +534,11 @@ impl RunningSgGateway {
         })
     }
 
-    /// Shutdown this gateway
-    pub async fn shutdown(self) {
+    /// 停止接收新连接，超时后强制中止并等待所有监听器及在途连接完成清理。
+    ///
+    /// 不关闭进程级遥测；宿主仍须完成自己的资源清理后调用
+    /// [`crate::observability::shutdown`]。
+    pub async fn shutdown(mut self) {
         self.token.cancel();
         #[cfg(feature = "cache")]
         {
@@ -530,10 +546,21 @@ impl RunningSgGateway {
             tracing::trace!("[SG.Cache] Remove cache client...");
             spacegate_ext_redis::global_repo().remove(name.as_ref());
         }
-        match timeout(self.shutdown_timeout, self.handle).await {
+        match timeout(self.shutdown_timeout, &mut self.handle).await {
             Ok(_) => {}
             Err(e) => {
                 tracing::warn!("[SG.Server] Wait shutdown timeout:{e}");
+                self.force_shutdown.cancel();
+                for drained in self.listeners_drained {
+                    if drained.await.is_err() {
+                        tracing::error!("[SG.Server] Listener exited without confirming connection cleanup");
+                    }
+                }
+                if timeout(Duration::from_secs(1), &mut self.handle).await.is_err() {
+                    self.handle.abort();
+                    let _ = self.handle.await;
+                    tracing::error!("[SG.Server] Gateway task aborted after listener cleanup");
+                }
             }
         };
         tracing::info!("[SG.Server] Gateway shutdown");
@@ -545,6 +572,112 @@ mod tests {
     use super::*;
     use spacegate_config::{PluginBinding, PluginInstanceName, SgBackendRef, SgHttpRoute, SgHttpRouteRule, SgMcpLegacySse};
     use spacegate_plugin::Plugin;
+
+    #[tokio::test]
+    async fn shutdown_deadline_drops_endless_stream_before_returning() {
+        use hyper::{
+            body::{Body, Bytes, Frame},
+            service::service_fn,
+            Response,
+        };
+        use std::{
+            convert::Infallible,
+            pin::Pin,
+            sync::atomic::{AtomicBool, Ordering},
+            task::{Context, Poll},
+        };
+        use tracing_subscriber::prelude::*;
+
+        struct RequestClosed(Arc<AtomicBool>);
+        impl tracing_subscriber::Layer<tracing_subscriber::Registry> for RequestClosed {
+            fn on_close(&self, id: tracing::span::Id, context: tracing_subscriber::layer::Context<'_, tracing_subscriber::Registry>) {
+                if context.span(&id).expect("closed span").metadata().name() == "http.server.request" {
+                    self.0.store(true, Ordering::SeqCst);
+                }
+            }
+        }
+        let request_closed = Arc::new(AtomicBool::new(false));
+        let subscriber = tracing_subscriber::registry().with(RequestClosed(request_closed.clone()));
+        let _subscriber = tracing::subscriber::set_default(subscriber);
+
+        struct EndlessBody {
+            dropped: Arc<AtomicBool>,
+            sent_initial: bool,
+        }
+        impl Body for EndlessBody {
+            type Data = Bytes;
+            type Error = Infallible;
+
+            fn poll_frame(mut self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+                if !self.sent_initial {
+                    self.sent_initial = true;
+                    return Poll::Ready(Some(Ok(Frame::data(Bytes::from_static(b"data: initial\n\n")))));
+                }
+                Poll::Pending
+            }
+        }
+        impl Drop for EndlessBody {
+            fn drop(&mut self) {
+                self.dropped.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("gateway probe");
+        let address = probe.local_addr().expect("gateway address");
+        drop(probe);
+        let mut item = ConfigItem::default();
+        item.gateway.name = "endless-stream-shutdown".into();
+        item.gateway.listeners = vec![spacegate_config::SgListener {
+            ip: Some(address.ip()),
+            port: address.port(),
+            ..Default::default()
+        }];
+        let mut gateway = RunningSgGateway::create(item, CancellationToken::new()).expect("gateway");
+        gateway.shutdown_timeout = Duration::from_millis(100);
+        let dropped = Arc::new(AtomicBool::new(false));
+        let body_dropped = dropped.clone();
+        let service = ArcHyperService::new(service_fn(move |_request: spacegate_kernel::SgRequest| {
+            let body = EndlessBody {
+                dropped: body_dropped.clone(),
+                sent_initial: false,
+            };
+            async move { Ok::<_, Infallible>(Response::builder().header("content-type", "text/event-stream").body(spacegate_kernel::SgBody::new(body)).expect("SSE response")) }
+        }));
+        gateway.reloader.reload(create_http_router(std::iter::empty(), service));
+        let mut client = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                match tokio::net::TcpStream::connect(address).await {
+                    Ok(client) => break client,
+                    Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => tokio::time::sleep(Duration::from_millis(1)).await,
+                    Err(error) => panic!("gateway connection: {error}"),
+                }
+            }
+        })
+        .await
+        .expect("gateway bind timeout");
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        client.write_all(b"GET /endless HTTP/1.1\r\nHost: localhost\r\n\r\n").await.expect("stream request");
+        tokio::time::timeout(Duration::from_secs(2), async {
+            let mut response = Vec::new();
+            while !response.windows(b"data: initial\n\n".len()).any(|bytes| bytes == b"data: initial\n\n") {
+                let mut buffer = [0; 1024];
+                let received = client.read(&mut buffer).await.expect("SSE response");
+                assert!(received > 0, "SSE must remain open");
+                response.extend_from_slice(&buffer[..received]);
+            }
+        })
+        .await
+        .expect("initial SSE frame timeout");
+        assert!(!dropped.load(Ordering::SeqCst));
+        let started = tokio::time::Instant::now();
+        tokio::time::timeout(Duration::from_secs(2), gateway.shutdown()).await.expect("bounded gateway shutdown");
+        assert!(started.elapsed() >= Duration::from_millis(100), "stream must reach the drain deadline");
+        assert!(
+            dropped.load(Ordering::SeqCst),
+            "connection response body must be dropped before shutdown returns with the runtime alive"
+        );
+        assert!(request_closed.load(Ordering::SeqCst), "cancelled request span must close before shutdown returns");
+    }
 
     struct RequiredAuth;
     impl spacegate_plugin::Plugin for RequiredAuth {

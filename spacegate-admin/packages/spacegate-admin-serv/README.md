@@ -48,6 +48,32 @@ CLI 已生成根目录 `.env.local`，`HAI_ADMIN_DEFAULT_PASSWORD` 为每个项�
 
 上游 JWT 只缓存在服务进程内存；日志只记录 method/path/status，不输出 ak/sk、JWT 或 LDAP 凭据。写操作成功后按 Rust 协议重新读取 `GET /config/names` 获取新版本，409 冲突不会重试。
 
+### 通用链路追踪与 OTLP
+
+依赖统一使用 `@h-ai/*@1.0.0-rc.4`。服务复用 `core.tracing` 和 `serv.createApp` 的 W3C 上下文，不内置业务关联头；下游宿主通过 `config/_core.yml` 的 `tracing` 或 `startServer({ tracing })` 注入规则。显式参数整体覆盖配置文件规则，主管理与小程序通道均适用。示例配置合并到现有 `_core.yml`：
+
+```yaml
+tracing:
+  traceHeader: X-Correlation-Id
+  compatTraceHeaders: [X-Legacy-Correlation]
+  propagateHeaders:
+    - header: X-Region
+      allowedValues: [east, west]
+      spanAttribute: deployment.region
+telemetry:
+  enabled: ${HAI_CORE_TELEMETRY_ENABLED:false}
+  protocol: ${HAI_CORE_TELEMETRY_PROTOCOL:http/protobuf}
+  sampleRatio: ${HAI_CORE_TELEMETRY_SAMPLERATIO:1}
+```
+
+启动直接调用 `await core.telemetry.init()`，启停、协议、采样和标准 OTel 环境变量均由框架原生实现处理。默认 `enabled: false` 不启动导出，即使设置了 endpoint 也不会自动开启；W3C 透传和关联头白名单仍然生效。开启上报时同时设置 `HAI_CORE_TELEMETRY_ENABLED=true` 和 `OTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4318`；`OTEL_SDK_DISABLED=true` 可禁用已开启的上报。
+
+endpoint 优先级为 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`（完整信号地址）→ `OTEL_EXPORTER_OTLP_ENDPOINT`（基础地址，框架补 `/v1/traces`）→ 配置文件 `telemetry.endpoint`。服务名依次取 `OTEL_SERVICE_NAME`、`telemetry.serviceName`、应用名；协议和采样还支持框架原生的 `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` / `OTEL_EXPORTER_OTLP_PROTOCOL` 与 `OTEL_TRACES_SAMPLER_ARG`。环境变量应无首尾空白，应用不再改写或规范化这些值。
+
+上游管理请求（含登录和重试）各自创建 `spacegate.upstream` client Span，注入活跃子 Span 的 `traceparent` 与白名单关联头，不把凭据、完整 URL、请求体或响应体加入 Span 属性。`requestId` 为请求编号，`traceId` 为独立 W3C 链路编号。启动失败与 HTTP 优雅关闭均等待 `core.telemetry.close()` 刷新并释放自有 SDK；清理失败只记录错误码并保留重试义务。
+
+浏览器只消费框架 browser 入口。工作区根运行 `pnpm test:browser:otel`，按真实 Vite 配置分别构建 Web、App、Desktop 的内存产物并检查 chunk 模块清单，拒绝 Node OTel SDK、exporter、异步上下文及信号传输依赖；该检查不写入前端发布目录。
+
 ### IAM 与 LDAP 登录
 
 密码登录默认启用；公开注册默认关闭（`register.enabled=false`）。`register.defaultAccountStatus=active` 只决定新建（含外部提供方自动同步）用户默认状态，不等于开放公开注册。`config/_iam.yml` 保留完整注释，1.0.0-rc.1 起外部 LDAP/OAuth2 提供方通过 `externalProviders` 与 `@h-ai/credential` 管理，不再使用旧的 `login.ldap` 与 `ldap.bindDn/bindPassword` 配置。服务包显式依赖 catalog 中的 `ldapts@9.2.0`，测试只注入 `ldapClientFactory`，不访问真实目录。

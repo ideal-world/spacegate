@@ -9,6 +9,11 @@
 name: ${HAI_CORE_NAME:spacegate-admin}
 version: ${HAI_CORE_VERSION:0.1.0}
 env: ${HAI_CORE_ENV:development}
+tracing: {}
+telemetry:
+  enabled: ${HAI_CORE_TELEMETRY_ENABLED:false}
+  protocol: ${HAI_CORE_TELEMETRY_PROTOCOL:http/protobuf}
+  sampleRatio: ${HAI_CORE_TELEMETRY_SAMPLERATIO:1}
 
 defaultLocale: ${HAI_CORE_DEFAULTLOCALE:zh-CN}
 logging:

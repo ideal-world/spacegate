@@ -8,6 +8,7 @@ const api = vi.hoisted(() => ({
   auth: { clear: vi.fn() },
   iam: { auth: { logout: vi.fn(), currentUser: vi.fn() } },
   admin: { users: { list: vi.fn() } },
+  profile: { update: vi.fn() },
 }))
 vi.mock('../src/lib/api/api-client.js', () => ({
   managementApi: api,
@@ -52,6 +53,16 @@ function createStore() {
 }
 
 describe('management session and request ownership', () => {
+  it('submits only changed profile fields and preserves explicit clearing', async () => {
+    api.profile.update.mockResolvedValue({ success: true, data: member })
+    const store = createStore()
+    store.user = member
+    await store.saveProfile({ displayName: ' Updated ' })
+    expect(api.profile.update).toHaveBeenLastCalledWith({ displayName: 'Updated' })
+    await store.saveProfile({ email: '' })
+    expect(api.profile.update).toHaveBeenLastCalledWith({ email: '' })
+  })
+
   it('rejects incompatible UI plugin versions even without an API extension', () => {
     const plugin = { id: 'reports', contractVersion: 1 } as const
     Reflect.set(plugin, 'contractVersion', 2)

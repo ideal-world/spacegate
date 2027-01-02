@@ -1,4 +1,4 @@
-import type { CoreConfig, HaiResult } from '@h-ai/core'
+import type { CoreConfig, HaiResult, HttpTracingConfig } from '@h-ai/core'
 import type { SpacegateAdminServerPlugin, SpacegateAdminServerPluginContext } from '../plugin-extension.js'
 import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
@@ -22,25 +22,28 @@ let initializing: Promise<void> | undefined
 let closing: Promise<void> | undefined
 let cleanupPending = false
 let activePlugins: readonly SpacegateAdminServerPlugin[] = []
+let activeTracing: HttpTracingConfig | undefined
 
 /** 初始化失败停止启动并反序释放资源；不把功能缺失降级为成功。 */
-export async function initializeModules(options: { readonly plugins?: readonly SpacegateAdminServerPlugin[] } = {}): Promise<void> {
+export async function initializeModules(options: { readonly plugins?: readonly SpacegateAdminServerPlugin[], readonly tracing?: HttpTracingConfig } = {}): Promise<void> {
   validateAdminPlugins(options.plugins ?? [])
   if (closing)
     await closing
   if (initialized)
     return
-  initializing ??= runInitialization(options.plugins ?? []).finally(() => {
+  initializing ??= runInitialization(options.plugins ?? [], options.tracing).finally(() => {
     initializing = undefined
   })
   return initializing
 }
 
-async function runInitialization(plugins: readonly SpacegateAdminServerPlugin[]): Promise<void> {
+async function runInitialization(plugins: readonly SpacegateAdminServerPlugin[], tracing?: HttpTracingConfig): Promise<void> {
   if (cleanupPending)
     await cleanupModules()
+  activeTracing = tracing
   cleanupPending = true
   try {
+    requireInitialized(await core.telemetry.init(), 'telemetry')
     requireInitialized(core.config.validate('serv', ServConfigSchema), 'serv-config')
     const db = ReldbConfigSchema.parse(core.config.getOrThrow('db'))
     const cacheConfig = CacheConfigSchema.parse(core.config.getOrThrow('cache'))
@@ -61,7 +64,7 @@ async function runInitialization(plugins: readonly SpacegateAdminServerPlugin[])
     await ensureRolesAndAdmin()
     activePlugins = []
     if (plugins.length > 0) {
-      const context = createPluginContext()
+      const context = createPluginContext(tracing)
       for (const plugin of plugins) {
         await plugin.init?.(context)
         // 每初始化成功一个插件就登记到 activePlugins，确保后续插件 init 失败时按反序回滚已启动插件。
@@ -140,7 +143,7 @@ async function cleanupModules(): Promise<void> {
   cleanupPending = true
   const failures: unknown[] = []
   if (activePlugins.length > 0) {
-    const pluginContext = createPluginContext()
+    const pluginContext = createPluginContext(activeTracing)
     const failedPlugins: SpacegateAdminServerPlugin[] = []
     for (const plugin of [...activePlugins].reverse()) {
       try {
@@ -166,15 +169,28 @@ async function cleanupModules(): Promise<void> {
       failures.push(error)
     }
   }
+  try {
+    const result = await core.telemetry.close()
+    if (!result.success) {
+      core.logger.error('Failed to close telemetry', { error: result.error.code })
+      failures.push(result.error)
+    }
+  }
+  catch {
+    core.logger.error('Failed to close telemetry')
+    failures.push(new Error('Telemetry cleanup failed'))
+  }
   initialized = false
   cleanupPending = failures.length > 0
+  if (!cleanupPending)
+    activeTracing = undefined
   if (failures.length > 0)
     throw new AggregateError(failures, 'Application cleanup failed; retry closeModules()')
 }
 
-function createPluginContext(): SpacegateAdminServerPluginContext {
+function createPluginContext(tracing?: HttpTracingConfig): SpacegateAdminServerPluginContext {
   const app = core.config.getOrThrow<CoreConfig>('core')
-  const spacegateClient = createSpacegateUpstreamClient()
+  const spacegateClient = createSpacegateUpstreamClient({ tracing })
   return {
     spacegateClient,
     app: {
